@@ -3,9 +3,11 @@
 </p>
 
 <p align="center">
+  <a href="https://sql-analyst-gateway.streamlit.app/"><img src="https://img.shields.io/badge/Live_Dashboard-Try_Ask_AI_Now-10B981?style=for-the-badge&logo=streamlit&logoColor=white" alt="Live Dashboard on Streamlit Cloud" /></a>
   <a href="https://maheshpatil31.github.io/sql-analyst-gateway/"><img src="https://img.shields.io/badge/Interactive_Simulator_%26_ROI_Calculator-Live_Demo-8B5CF6?style=for-the-badge" alt="Interactive Simulator & ROI Calculator" /></a>
+  <a href="https://maheshpatil31.github.io/sql-analyst-gateway/evolution.html"><img src="https://img.shields.io/badge/Agent_Evolution_%26_Future_Scope-Interactive_Log-F59E0B?style=for-the-badge" alt="Agent Evolution & Future Scope" /></a>
   <a href="https://www.figma.com/board/RRsmyjosPW33Hdb41gt6W6"><img src="https://img.shields.io/badge/FigJam_Architecture_Board-Open_in_Figma-06B6D4?style=for-the-badge" alt="FigJam Architecture Board" /></a>
-  <a href="docs/architecture.md"><img src="https://img.shields.io/badge/Architecture-Deep_Dive-10B981?style=for-the-badge" alt="Architecture Deep Dive" /></a>
+  <a href="docs/architecture.md"><img src="https://img.shields.io/badge/Architecture-Deep_Dive-334155?style=for-the-badge" alt="Architecture Deep Dive" /></a>
   <a href="docs/deploy.md"><img src="https://img.shields.io/badge/Deploy-Render_%7C_Railway_%7C_Cloud_Run-334155?style=for-the-badge" alt="Deployment Guide" /></a>
 </p>
 
@@ -14,7 +16,7 @@
   <img src="https://img.shields.io/badge/FastAPI-Gateway-009688?logo=fastapi&logoColor=white" alt="FastAPI" />
   <img src="https://img.shields.io/badge/PostgreSQL-pgvector_HNSW-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL + pgvector" />
   <img src="https://img.shields.io/badge/MCP-Streamable_HTTP-10B981" alt="MCP Streamable HTTP" />
-  <img src="https://img.shields.io/badge/Tests-105%2F105_Passing-10B981" alt="105/105 Tests Passing" />
+  <img src="https://img.shields.io/badge/Tests-116%2F116_Passing-10B981" alt="116/116 Tests Passing" />
 </p>
 
 ---
@@ -32,7 +34,24 @@ Every company sits on valuable PostgreSQL data, yet non-technical teams (founder
 | **Schema Lock-In** | Hardcoded prompts & table names per database | **1-Command Scaffolder (`python -m agent.scaffold`)** introspects any Postgres DB (via O(1) `pg_stats`, partitions & MVs) and emits a validated `semantic_layer.yaml` in seconds |
 | **Million-Row DB Scans** | Full `COUNT(*)` watermarks, unindexed `Seq Scan`s, wide-schema prompt bloat & O(N) stats loads | **Full-Stack DB Read Engine**: O(1) `pg_stat_user_tables` watermarks, composite/covering/BRIN indexes, declarative `CONCURRENTLY` MV rollups with fallback, plan-tree `EXPLAIN` self-correction, top-K schema pruning & SQL-pushed `/stats` |
 
-> **Try it interactively:** Open the **[Interactive Architecture Simulator & Company ROI Calculator](https://maheshpatil31.github.io/sql-analyst-gateway/)** to trace live questions through all 3 tiers and model your team's monthly LLM savings.
+> **Try it live:**
+> - **Live Observability & Ask AI Dashboard:** **[sql-analyst-gateway.streamlit.app](https://sql-analyst-gateway.streamlit.app/)**
+> - **Interactive Architecture Simulator & ROI Calculator:** **[maheshpatil31.github.io/sql-analyst-gateway](https://maheshpatil31.github.io/sql-analyst-gateway/)**
+> - **Step-by-Step Agent Evolution & Future Scope:** **[maheshpatil31.github.io/sql-analyst-gateway/evolution.html](https://maheshpatil31.github.io/sql-analyst-gateway/evolution.html)**
+
+### Live Dashboard Stack & Models Under Test
+
+The public live deployment at **[https://sql-analyst-gateway.streamlit.app/](https://sql-analyst-gateway.streamlit.app/)** runs the full production stack end-to-end:
+
+| Layer | Live Configuration |
+| :--- | :--- |
+| **Frontend Dashboard** | Streamlit Community Cloud (`dashboard/app.py`, Obsidian Telemetry UI, 15s auto-refresh) |
+| **Gateway & Mounted `/mcp`** | Render Web Service (`render.yaml`, Docker `SERVICE_MODE=gateway`, `MOUNT_MCP=true`) |
+| **Database & Vector Store** | Supabase PostgreSQL + `pgvector` HNSW (`shop` sample schema via read-only `analyst` role + RLS-hardened `public` telemetry tables) |
+| **Tier-2 LLM & Drift Judge** | **`gemini-3.5-flash-lite`** via Google Gemini's OpenAI-compatible API (`LLM_MODEL` & `JUDGE_MODEL` on Gemini free tier with bounded `429`/`503` retries) |
+| **Tier-1 Semantic Embeddings** | **`BAAI/bge-small-en-v1.5`** (`384`-dim local ONNX via `fastembed`, pre-baked in Docker — `0` external embedding API calls) |
+
+*(Note: Because the public demo runs on Render's free tier + Gemini's free tier, the very first request after idle spin-down may take ~30–50s to wake the Render container; subsequent Tier-0 / Tier-1 requests return in milliseconds.)*
 
 ---
 
@@ -54,7 +73,7 @@ All numbers below are measured directly against this codebase (`pytest evals -v`
 
 | Metric | Verified Result | Source |
 | :--- | :--- | :--- |
-| Automated Test & Lint Suite | **105 / 105 passed**, `0` ruff errors | `evals/test_*.py` |
+| Automated Test & Lint Suite | **116 / 116 passed**, `0` ruff errors | `evals/test_*.py` |
 | Tier-0 Direct DB Coverage (`gold.json`) | **15 / 26 (57.7%)** analytical queries at **0.28 ms** p50 (`0` LLM calls) | `agent/router.py` |
 | Local ONNX Embedding Speed (`384-dim`) | **6.69 ms** p50 / **7.39 ms** p95 (`0` external embedding API calls) | `gateway/cache.py` |
 | Semantic Precision (Paraphrase vs Opposites) | **100% (5/5)** paraphrase recall · **0% (0/10)** near-miss opposite false positives | `evals/test_semantic_precision.py` |
@@ -117,6 +136,31 @@ sequenceDiagram
 
 ---
 
+## How We Built & Iterated on the Agent (Step-by-Step) & Future Scope
+
+We evolved SQL Analyst Gateway through **5 measured iteration cycles**—observing latency, cache precision, security probes, million-row DB read plans, and cloud deployment behavior at each step before building the next upgrade:
+
+| Phase | Observed Bottleneck / Result | Engineering Upgrade Shipped | Verified Outcome |
+| :--- | :--- | :--- | :--- |
+| **1 · v1.0 Core** | Slow stdio MCP cold starts (~400–800 ms), external embedding latency, naive vector opposite collisions (*US vs UK*), and 100% LLM spend | Persistent pooled `/mcp`, local ONNX `bge-small` (`fastembed`), Constraint-Aware Semantic Guard, live watermarks, declarative Tier-0 YAML router & 5% LLM re-judge | **80 tests** · **57.7%** Tier-0 (`0.28 ms`, `$0`) · **6.69 ms** local embed · **0%** opposite FP |
+| **2 · Visual Docs** | Stakeholders couldn't easily trace the 3-tier cascade or model savings from code alone | Interactive simulator & ROI calculator (`docs/index.html`), 4 vector SVGs, FigJam board & `docs/architecture.md` | Zero-setup live demo & ROI explorer on GitHub Pages |
+| **3 · v1.1 Enterprise** | Manual YAML setup, `SELECT *` PII leaks, single-turn UX, and slow cache correction on bad answers | 1-cmd Postgres→YAML scaffolder (`agent/scaffold.py`), column-level PII AST blocker & masker, 5-turn memory, auto-charts/CSV & 👎 evict / 👍 pin flywheel | **105 tests (+25)** · **23/23** SQLi & PII probes blocked/masked |
+| **4 · 1M-Row Scale** | Full `COUNT(*)` watermarks, unindexed `Seq Scan`s, 100-table prompt bloat, O(N) `/stats` & flaky CI VM TTL clocks | O(1) `pg_stat_user_tables` watermarks, `pg_stats` sampling, composite/covering/BRIN indexes, `CONCURRENTLY` MV rollups, recursive `EXPLAIN` self-correction hints, top-K schema pruning & deterministic `BoundedTTLCache` | **116 tests (+11)** · O(1) metadata & `/stats` · isolated 1M-row bench (`evals/bench_scale.py`) |
+| **5 · Cloud & UI** | Render free-plan & Streamlit Cloud `st.secrets`/package friction, plus utilitarian default dashboard styling | Render & Streamlit Cloud deploy hardening + **Obsidian Telemetry** dark dashboard overhaul (zero logic changes) verified in live browser QA | Live Render + Streamlit Cloud auto-deploys · **116/116 tests** · `0` ruff |
+
+> **Full Engineering Log & Feature Map:** Read **[docs/evolution.md](docs/evolution.md)** (Markdown) or explore the **[Interactive Evolution & Roadmap Page](https://maheshpatil31.github.io/sql-analyst-gateway/evolution.html)** on GitHub Pages.
+
+### What's Not Built Yet (Future Scope)
+
+- **Streaming `/ask` Progress & Tokens (SSE):** Stream live tier/SQL/`EXPLAIN` progress and answer tokens instead of waiting for full turn completion.
+- **Dynamic Few-Shot RAG from Verified Feedback:** Retrieve top-K thumbs-up `(question, SQL)` pairs into Tier-2 prompts for brand-new queries (beyond exact/paraphrase pinning).
+- **End-User SSO & Postgres RLS Pass-Through:** Replace shared bearer token + single `analyst` role with OIDC/JWT user identity and per-request `SET LOCAL app.user_id` RLS enforcement.
+- **Ambiguity Detection & Clarifications:** Prompt users with quick 1-click clarifications when questions are underspecified (e.g., timeframe or metric definition).
+- **Multi-Warehouse Connectors & Schema-Drift Sync:** Pluggable `sqlglot` dialect adapters (Snowflake, BigQuery, DuckDB, ClickHouse, MySQL) and automated schema-drift PR alerts.
+- **Observability, FinOps & Deeper Analytics:** OpenTelemetry (`OTLP`) traces, Prometheus `/metrics`, per-tenant USD spend budgets, multi-step root-cause/Python sandbox analysis, richer multi-series charts, Slack/Teams bots, and complexity-aware Tier-2 model routing.
+
+---
+
 ## Repository Layout
 
 | Path | Responsibility |
@@ -129,8 +173,8 @@ sequenceDiagram
 | `mcp_server/server.py` | Persistent `psycopg_pool` read-only MCP server (`sqlglot` AST + column PII firewall/masker, schema lock, `EXPLAIN` cap, 8s TTL cache) |
 | `dashboard/app.py` | Streamlit + Plotly multi-turn Ask AI playground with auto-charts, CSV export, cache savings, latency & self-healing feedback |
 | `db/init.sql` | Sample `shop` schema + seed data, read-only `analyst` role, RLS-hardened telemetry tables & partial HNSW indexes |
-| `evals/` | 32-question gold eval suite (`gold.json`, `run_eval.py`) + 105 automated pytest guardrail, PII, scaffolder & flywheel tests |
-| `docs/` | Interactive simulator (`index.html`), architecture deep-dive (`architecture.md`), deployment guide (`deploy.md`), vector SVGs (`assets/`) |
+| `evals/` | 32-question gold eval suite (`gold.json`, `run_eval.py`) + 116 automated pytest guardrail, PII, scaffolder, flywheel, scale & ops tests + 1M-row benchmarker |
+| `docs/` | Interactive simulator (`index.html`), evolution & future scope (`evolution.md`, `evolution.html`), architecture (`architecture.md`), deploy guide (`deploy.md`), SVGs (`assets/`) |
 
 ---
 

@@ -1,0 +1,1035 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SQL Analyst Gateway — Agent Evolution, Features &amp; Future Scope</title>
+  <meta name="description" content="Step-by-step engineering log of how SQL Analyst Gateway was measured, iterated, and scaled — plus a complete feature map and future roadmap." />
+  <style>
+    :root {
+      --bg: #070b14;
+      --bg-elevated: #0f172a;
+      --card: rgba(15, 23, 42, 0.72);
+      --card-solid: #111827;
+      --card-2: #1e293b;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.28);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --subtle: #64748b;
+      --violet: #8b5cf6;
+      --violet-soft: rgba(139, 92, 246, 0.16);
+      --cyan: #06b6d4;
+      --cyan-soft: rgba(6, 182, 212, 0.16);
+      --emerald: #10b981;
+      --emerald-soft: rgba(16, 185, 129, 0.16);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.16);
+      --rose: #f43f5e;
+      --rose-soft: rgba(244, 63, 94, 0.16);
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: var(--sans);
+      background:
+        radial-gradient(ellipse 65% 40% at 10% 0%, rgba(139, 92, 246, 0.16), transparent 55%),
+        radial-gradient(ellipse 55% 35% at 90% 6%, rgba(6, 182, 212, 0.12), transparent 52%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+
+    a { color: #38bdf8; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code {
+      font-family: var(--mono);
+      font-size: 0.86em;
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      padding: 1px 6px;
+      border-radius: 5px;
+      color: #c4b5fd;
+    }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Top Nav */
+    nav {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(14px);
+      background: rgba(7, 11, 20, 0.86);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 16px;
+      color: var(--text);
+      letter-spacing: -0.02em;
+    }
+    .brand:hover { text-decoration: none; }
+    .brand-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--violet), var(--cyan));
+      box-shadow: 0 0 12px var(--violet);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      font-size: 13.5px;
+      font-weight: 500;
+    }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover, .nav-links a.active { color: var(--text); text-decoration: none; }
+    .nav-links a.active {
+      color: #c4b5fd;
+      font-weight: 700;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 600;
+      border: 1px solid var(--border-strong);
+      background: rgba(15, 23, 42, 0.82);
+      color: var(--text);
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+    .btn:hover { border-color: rgba(139, 92, 246, 0.6); transform: translateY(-1px); text-decoration: none; }
+    .btn-primary {
+      background: linear-gradient(135deg, #7c3aed, #0891b2);
+      border-color: transparent;
+      color: #fff;
+    }
+    .btn-primary:hover { filter: brightness(1.08); }
+
+    /* Hero */
+    header.hero {
+      padding: 52px 0 34px;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 13px;
+      border-radius: 999px;
+      background: rgba(139, 92, 246, 0.14);
+      border: 1px solid rgba(139, 92, 246, 0.45);
+      color: #c4b5fd;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: var(--mono);
+      margin-bottom: 16px;
+    }
+    .eyebrow .pulse {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 8px var(--emerald);
+    }
+    h1 {
+      font-size: clamp(30px, 4.6vw, 48px);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.12;
+      margin-bottom: 14px;
+    }
+    .gradient-text {
+      background: linear-gradient(90deg, #a78bfa, #22d3ee, #34d399);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .hero-sub {
+      max-width: 800px;
+      color: var(--muted);
+      font-size: 16.5px;
+      margin-bottom: 24px;
+    }
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 30px;
+    }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+    .kpi-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      position: relative;
+      overflow: hidden;
+      backdrop-filter: blur(12px);
+    }
+    .kpi-card::before {
+      content: "";
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 2px;
+      background: var(--accent, var(--violet));
+    }
+    .kpi-val {
+      font-family: var(--mono);
+      font-size: 27px;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      margin-bottom: 4px;
+    }
+    .kpi-label {
+      font-size: 13px;
+      font-weight: 700;
+      color: #e2e8f0;
+      margin-bottom: 3px;
+    }
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--muted);
+      font-family: var(--mono);
+    }
+
+    /* Sections */
+    section {
+      padding: 42px 0;
+      border-top: 1px solid rgba(148, 163, 184, 0.1);
+    }
+    .section-head {
+      margin-bottom: 22px;
+    }
+    .section-kicker {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: #a78bfa;
+      margin-bottom: 6px;
+    }
+    .section-title {
+      font-size: clamp(22px, 3vw, 30px);
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      margin-bottom: 8px;
+    }
+    .section-desc {
+      color: var(--muted);
+      font-size: 15px;
+      max-width: 780px;
+    }
+
+    /* Progression Chart Card */
+    .prog-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+    .prog-step {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      padding: 15px 16px;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+    .prog-step:hover {
+      border-color: rgba(139, 92, 246, 0.45);
+      transform: translateY(-2px);
+    }
+    .prog-step.active {
+      border-color: var(--violet);
+      background: linear-gradient(180deg, rgba(139, 92, 246, 0.18), rgba(15, 23, 42, 0.85));
+      box-shadow: 0 8px 24px rgba(139, 92, 246, 0.16);
+    }
+    .prog-phase {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: #67e8f9;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .prog-name {
+      font-size: 14.5px;
+      font-weight: 700;
+      margin: 4px 0 8px;
+    }
+    .bar-track {
+      height: 8px;
+      background: rgba(7, 11, 20, 0.9);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid rgba(148, 163, 184, 0.14);
+      margin-bottom: 6px;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #8b5cf6, #06b6d4);
+    }
+    .prog-meta {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    /* Timeline Detail Panel */
+    .timeline-card {
+      background: var(--card);
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      padding: 24px;
+      backdrop-filter: blur(14px);
+    }
+    .tl-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 16px;
+      margin-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .tl-title {
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+    .tl-commits {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid var(--border-strong);
+      color: #cbd5e1;
+    }
+    .chip.emerald {
+      background: var(--emerald-soft);
+      border-color: rgba(16, 185, 129, 0.4);
+      color: #6ee7b7;
+    }
+    .chip.violet {
+      background: var(--violet-soft);
+      border-color: rgba(139, 92, 246, 0.4);
+      color: #ddd6fe;
+    }
+    .chip.cyan {
+      background: var(--cyan-soft);
+      border-color: rgba(6, 182, 212, 0.4);
+      color: #a5f3fc;
+    }
+    .chip.amber {
+      background: var(--amber-soft);
+      border-color: rgba(245, 158, 11, 0.4);
+      color: #fcd34d;
+    }
+    .chip.rose {
+      background: var(--rose-soft);
+      border-color: rgba(244, 63, 94, 0.4);
+      color: #fda4af;
+    }
+
+    .iter-list {
+      display: grid;
+      gap: 14px;
+    }
+    .iter-item {
+      background: rgba(7, 11, 20, 0.62);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .iter-item h4 {
+      font-size: 15px;
+      font-weight: 700;
+      margin-bottom: 10px;
+      color: #f8fafc;
+    }
+    .loop-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+    }
+    .loop-box {
+      background: rgba(15, 23, 42, 0.65);
+      border: 1px solid rgba(148, 163, 184, 0.12);
+      border-radius: 10px;
+      padding: 11px 13px;
+      font-size: 13px;
+      color: #cbd5e1;
+    }
+    .loop-tag {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 5px;
+      display: block;
+    }
+    .loop-tag.obs { color: #fcd34d; }
+    .loop-tag.upg { color: #a78bfa; }
+    .loop-tag.res { color: #6ee7b7; }
+
+    /* Filter Pills */
+    .filter-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+    .filter-btn {
+      padding: 7px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: rgba(15, 23, 42, 0.78);
+      color: var(--muted);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.16s ease;
+    }
+    .filter-btn:hover { color: var(--text); border-color: rgba(139, 92, 246, 0.5); }
+    .filter-btn.active {
+      background: linear-gradient(135deg, rgba(139, 92, 246, 0.3), rgba(6, 182, 212, 0.22));
+      border-color: rgba(139, 92, 246, 0.65);
+      color: #ffffff;
+    }
+
+    /* Feature & Future Cards */
+    .card-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 14px;
+    }
+    .feat-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      transition: border-color 0.18s ease, transform 0.18s ease;
+    }
+    .feat-card:hover {
+      border-color: rgba(139, 92, 246, 0.42);
+      transform: translateY(-2px);
+    }
+    .feat-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .feat-card h3 {
+      font-size: 15.5px;
+      font-weight: 700;
+      color: #f8fafc;
+    }
+    .feat-card p {
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    .feat-meta {
+      margin-top: auto;
+      padding-top: 8px;
+      border-top: 1px solid rgba(148, 163, 184, 0.1);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: #94a3b8;
+    }
+
+    .compare-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 4px;
+    }
+    .compare-pill {
+      background: rgba(7, 11, 20, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.14);
+      border-radius: 9px;
+      padding: 8px 10px;
+      font-size: 12px;
+      color: #cbd5e1;
+    }
+    .compare-pill strong {
+      display: block;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 3px;
+    }
+    .compare-pill.today strong { color: #94a3b8; }
+    .compare-pill.next strong { color: #34d399; }
+
+    footer {
+      padding: 34px 0 48px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 13px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    @media (max-width: 900px) {
+      .loop-grid { grid-template-columns: 1fr; }
+      .nav-links { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <nav>
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span class="brand-dot"></span>
+        SQL Analyst Gateway
+      </a>
+      <div class="nav-links">
+        <a href="index.html">Simulator &amp; ROI</a>
+        <a class="active" href="#timeline">Step-by-Step Evolution</a>
+        <a href="#features">All Features</a>
+        <a href="#roadmap">Future Scope</a>
+      </div>
+      <div style="display:flex; gap:10px;">
+        <a class="btn" href="index.html">← Live Simulator</a>
+        <a class="btn btn-primary" href="https://github.com/MaheshPatil31/sql-analyst-gateway" target="_blank" rel="noopener">GitHub Repo ↗</a>
+      </div>
+    </div>
+  </nav>
+
+  <header class="hero">
+    <div class="container">
+      <div class="eyebrow">
+        <span class="pulse"></span>
+        ENGINEERING EVOLUTION LOG · MEASURE → UPGRADE → VERIFY
+      </div>
+      <h1>
+        How We Built &amp; Iterated <span class="gradient-text">SQL Analyst Gateway</span>
+      </h1>
+      <p class="hero-sub">
+        Every feature in this agent started from a concrete measurement, bottleneck, or failure mode—from eliminating 400–800 ms MCP subprocess cold starts and near-miss vector collisions, to scaling reads for million-row tables and hardening cloud deploys. Below is the complete step-by-step progression, everything implemented today, and what remains on our future roadmap.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="https://sql-analyst-gateway.streamlit.app/" target="_blank" rel="noopener">Open Live Dashboard ↗</a>
+        <a class="btn" href="#timeline">Explore the 5 Phases ↓</a>
+        <a class="btn" href="#features">Browse All Features ↓</a>
+        <a class="btn" href="#roadmap">View Future Scope ↓</a>
+        <a class="btn" href="https://github.com/MaheshPatil31/sql-analyst-gateway/blob/main/docs/evolution.md" target="_blank" rel="noopener">Read Markdown Log ↗</a>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card" style="--accent:#8B5CF6;">
+          <div class="kpi-val">5 Phases</div>
+          <div class="kpi-label">Measured Iteration Cycles</div>
+          <div class="kpi-sub">Core v1.0 → Visuals → v1.1 → 1M-Row Scale → Cloud UI</div>
+        </div>
+        <div class="kpi-card" style="--accent:#10B981;">
+          <div class="kpi-val">80 → 116</div>
+          <div class="kpi-label">Automated Pytest Growth</div>
+          <div class="kpi-sub">116/116 passing across 9 suites · 0 ruff warnings</div>
+        </div>
+        <div class="kpi-card" style="--accent:#06B6D4;">
+          <div class="kpi-val">57.7% / 0.28ms</div>
+          <div class="kpi-label">Tier-0 Direct DB Coverage</div>
+          <div class="kpi-sub">15/26 gold queries at $0 LLM · 6.69ms local ONNX</div>
+        </div>
+        <div class="kpi-card" style="--accent:#F59E0B;">
+          <div class="kpi-val">12 Items</div>
+          <div class="kpi-label">Documented Future Scope</div>
+          <div class="kpi-sub">SSE streaming, few-shot RAG, RLS pass-through &amp; more</div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- SECTION 1: STEP-BY-STEP EVOLUTION -->
+    <section id="timeline">
+      <div class="section-head">
+        <div class="section-kicker">01 · Step-by-Step Build Process</div>
+        <h2 class="section-title">How Results Shaped Every Iteration</h2>
+        <p class="section-desc">
+          Click any phase below to inspect the exact bottleneck or test result we observed, the engineering upgrade we shipped, and the verified outcome.
+        </p>
+      </div>
+
+      <div class="prog-grid" id="phaseSelector"></div>
+      <div class="timeline-card" id="phaseDetail"></div>
+    </section>
+
+    <!-- SECTION 2: COMPLETE FEATURE MAP -->
+    <section id="features">
+      <div class="section-head">
+        <div class="section-kicker">02 · What Is Built Today</div>
+        <h2 class="section-title">Complete Agent &amp; Gateway Feature Inventory</h2>
+        <p class="section-desc">
+          Every production capability currently implemented and covered by automated tests in the repository.
+        </p>
+      </div>
+
+      <div class="filter-row" id="featureFilters"></div>
+      <div class="card-grid" id="featureGrid"></div>
+    </section>
+
+    <!-- SECTION 3: FUTURE SCOPE -->
+    <section id="roadmap">
+      <div class="section-head">
+        <div class="section-kicker">03 · What Is Not Built Yet</div>
+        <h2 class="section-title">Future Scope &amp; Improvement Opportunities</h2>
+        <p class="section-desc">
+          Honest engineering roadmap of capabilities not yet implemented in the repository, grouped by impact and comparing today's state against the target upgrade.
+        </p>
+      </div>
+
+      <div class="filter-row" id="roadmapFilters"></div>
+      <div class="card-grid" id="roadmapGrid"></div>
+    </section>
+  </main>
+
+  <footer class="container">
+    <div>SQL Analyst Gateway · Step-by-Step Evolution &amp; Future Scope</div>
+    <div style="display:flex; gap:16px;">
+      <a href="index.html">Interactive Simulator &amp; ROI</a>
+      <a href="https://github.com/MaheshPatil31/sql-analyst-gateway/blob/main/docs/evolution.md" target="_blank" rel="noopener">docs/evolution.md</a>
+      <a href="https://github.com/MaheshPatil31/sql-analyst-gateway/blob/main/docs/architecture.md" target="_blank" rel="noopener">docs/architecture.md</a>
+      <a href="https://github.com/MaheshPatil31/sql-analyst-gateway/blob/main/docs/deploy.md" target="_blank" rel="noopener">docs/deploy.md</a>
+    </div>
+  </footer>
+
+  <script>
+    const PHASES = [
+      {
+        id: "p1",
+        phase: "Phase 1 · v1.0",
+        shortName: "3-Tier Cascade & Zero-Drift Cache",
+        title: "Phase 1 — Core 3-Tier Agent, SQL Firewall & Local ONNX Semantic Cache",
+        commits: ["60b2e2f"],
+        tests: 80,
+        testLabel: "80 tests",
+        pct: 69,
+        highlight: "57.7% Tier-0 ($0) · 6.69 ms ONNX · 0% Opposite FP",
+        items: [
+          {
+            title: "1. Read-Only MCP SQL Firewall First",
+            obs: "Naive LLM-to-Postgres execution risked DROP/DELETE, CTE write attacks, multi-statement injection, cross-schema leaks, and unbounded scans.",
+            upg: "Built sqlglot Postgres AST allowlist (SELECT/WITH/UNION only), schema lock, EXPLAIN cost cap, auto LIMIT 200, dedicated read-only analyst role, and Supavisor-safe statement_timeout.",
+            res: "26/26 SQL guardrail probes blocked in evals/test_guardrails.py with zero write paths possible."
+          },
+          {
+            title: "2. Persistent Pooled MCP + Local ONNX Embeddings",
+            obs: "Stdio MCP spawned a fresh Python subprocess & cold Postgres connection per question (~400–800 ms overhead); external embedding APIs added latency and quota limits.",
+            upg: "Mounted persistent Streamable HTTP /mcp inside FastAPI with psycopg_pool + 8s resource TTL cache, and baked local ONNX BAAI/bge-small-en-v1.5 (384-dim fastembed) into Docker.",
+            res: "6.69 ms p50 / 7.39 ms p95 local embedding latency with 0 external embedding API calls."
+          },
+          {
+            title: "3. Constraint-Aware Semantic Guard & Live Watermarks",
+            obs: "Pure vector cosine similarity collided on near-miss opposites ('completed' vs 'cancelled', 'US' vs 'UK', 'top 5' vs 'bottom 5'), and static cached replies went stale after new writes.",
+            upg: "Added constraint extraction & comparison before accepting pgvector HNSW hits, scoped keys to (tenant, model, schema_hash, watermark), replayed SQL live, and added 5% async LLM re-judging + webhook alerts.",
+            res: "100% (5/5) paraphrase recall with 0% (0/10) near-miss opposite false positives + real-time drift alerts."
+          },
+          {
+            title: "4. Declarative Tier-0 Router (semantic_layer.yaml)",
+            obs: "Inspecting the 32-question evals/gold.json suite showed over half of everyday BI queries are deterministic aggregations/rankings, and hardcoded Python schema logic blocked portability.",
+            upg: "Moved entities, joins, dimensions, metrics, rankings, guardrails & llm_notes into semantic_layer.yaml and built agent/router.py + schema-pre-injected agent/agent.py.",
+            res: "15/26 (57.7%) analytical gold queries resolved in 0.28 ms p50 at $0 LLM cost; 34 router tests passing."
+          }
+        ]
+      },
+      {
+        id: "p2",
+        phase: "Phase 2 · Docs",
+        shortName: "Interactive Simulator & ROI",
+        title: "Phase 2 — Interactive Architecture Explorer, Vector SVGs & Company ROI Simulator",
+        commits: ["63fbae0"],
+        tests: 80,
+        testLabel: "80 tests",
+        pct: 69,
+        highlight: "GitHub Pages Explorer + FigJam Board + 4 SVGs",
+        items: [
+          {
+            title: "Making 3-Tier Savings & Security Immediately Demonstrable",
+            obs: "Raw code and CLI pytest runs didn't clearly show non-technical stakeholders or reviewers how each query moves through the 3 tiers or what monthly LLM spend looks like at scale.",
+            upg: "Built docs/index.html (live 3-tier request simulator, monthly ROI calculator, industry playbooks), 4 vector SVG diagrams, docs/architecture.md, and an editable FigJam board.",
+            res: "Zero-setup browser demo showing exact tier routing, latency savings, and 6-layer security posture."
+          }
+        ]
+      },
+      {
+        id: "p3",
+        phase: "Phase 3 · v1.1",
+        shortName: "Scaffolder, PII & Self-Healing",
+        title: "Phase 3 — 1-Cmd YAML Scaffolder, Column PII Firewall, Multi-Turn & Feedback Flywheel",
+        commits: ["41fa5c0"],
+        tests: 105,
+        testLabel: "105 tests (+25)",
+        pct: 91,
+        highlight: "23/23 Security+PII Blocked · 5-Turn Memory · Auto-Charts",
+        items: [
+          {
+            title: "1. 1-Command Postgres-to-YAML Scaffolder",
+            obs: "Onboarding a new company database required hand-authoring hundreds of lines of semantic_layer.yaml.",
+            upg: "Built python -m agent.scaffold to introspect tables, PKs/FKs, date markers, metrics, dimensions, and PII column heuristics, validating via parse_semantic_layer().",
+            res: "Any Postgres schema generates a validated semantic_layer.yaml in seconds (4 scaffolder tests)."
+          },
+          {
+            title: "2. Column-Level PII AST Blocking & Row Masking",
+            obs: "Schema-level allowlists still allowed SELECT email or SELECT * leaks on customer tables.",
+            upg: "Added pii.blocked_columns (AST-blocked including SELECT *) and pii.masked_columns (post-execution email/last4/hash redaction) in mcp_server/server.py.",
+            res: "16 new PII tests passing — 23/23 combined SQLi, cross-schema, and PII probes blocked or masked."
+          },
+          {
+            title: "3. Multi-Turn Follow-Ups, Auto-Charts & Cache Self-Healing",
+            obs: "Analysts naturally ask follow-ups ('Now filter to US only'), want instant charts/CSV, and needed a way to evict imprecise cached answers immediately.",
+            upg: "Added per-tenant 5-turn SessionHistoryStore, agent/charts.py auto-spec (KPI/line/bar), CSV export, and POST /feedback self-healing (thumbs-down auto-evicts cache; thumbs-up pins SQL for 24h+).",
+            res: "Test suite jumped 80 → 105 tests (+25), closing the human-in-the-loop quality flywheel."
+          }
+        ]
+      },
+      {
+        id: "p4",
+        phase: "Phase 4 · Scale",
+        shortName: "Million-Row DB Read Engine",
+        title: "Phase 4 — O(1) Watermarks, MV Rollups, Plan-Tree EXPLAIN & Wide-Schema Pruning",
+        commits: ["adc0893", "0a6a9f1", "7e81a7c"],
+        tests: 116,
+        testLabel: "116 tests (+11)",
+        pct: 100,
+        highlight: "O(1) Metadata · CONCURRENTLY MVs · Top-K Schema Pruning",
+        items: [
+          {
+            title: "1. O(1) Watermarks, pg_stats Sampling & SQL-Pushed /stats",
+            obs: "On 1M–100M row databases, COUNT(*) watermarks, SELECT DISTINCT scaffolder scans, and loading all calls into Python for /stats cause multi-second scans or OOMs.",
+            upg: "Switched watermarks to pg_stat_user_tables + indexed MAX, scaffolder sampling to pg_stats.most_common_vals (with TABLESAMPLE fallback), and pushed /stats aggregations + percentiles into SQL.",
+            res: "Constant-time metadata reads and O(1) memory telemetry regardless of table size."
+          },
+          {
+            title: "2. Physical Indexes, MV Rollups & Plan-Tree EXPLAIN Hints",
+            obs: "Unindexed Seq Scans and missing partition/date predicates degrade production OLTP replicas; flat EXPLAIN cost checks didn't tell Tier-2 how to fix slow plans.",
+            upg: "Added FK/composite/covering/BRIN/judgments(call_id) indexes, CONCURRENTLY-refreshable MV rollups with transparent fallback, and recursive EXPLAIN tree analysis returning actionable self-correction hints.",
+            res: "Runaway seq-scans blocked before execution; Tier-2 self-corrects with indexed predicates or rollups."
+          },
+          {
+            title: "3. Wide-Schema Pruning, Bounded Cache & CI Clock Determinism",
+            obs: "50–300 table schemas overflow LLM context; unbounded query caches grow forever; freshly booted CI VMs caused monotonic-clock TTL test flakes.",
+            upg: "Added top-K question schema pruning (MAX_PROMPT_TABLES=20 + 1-hop FK neighbors), BoundedTTLCache with deterministic clock seam, Supavisor-safe work_mem, replica lag in /healthz, and evals/bench_scale.py.",
+            res: "116/116 tests passing deterministically locally and in GitHub Actions CI."
+          }
+        ]
+      },
+      {
+        id: "p5",
+        phase: "Phase 5 · Ship",
+        shortName: "Cloud Deploy & Obsidian UI",
+        title: "Phase 5 — Render & Streamlit Cloud Hardening + Obsidian Telemetry Dashboard",
+        commits: ["05852de", "eb0797d", "885203a"],
+        tests: 116,
+        testLabel: "116 tests · 0 ruff",
+        pct: 100,
+        highlight: "Live Render + Streamlit Cloud · Visual Browser QA",
+        items: [
+          {
+            title: "1. Zero-Friction Cloud Blueprint Fixes",
+            obs: "Real deployments hit Render free-plan config friction and Streamlit Community Cloud import/secrets issues (Poetry package-mode, missing root requirements.txt, st.secrets fallback).",
+            upg: "Set plan: free in render.yaml, added root requirements.txt, disabled Poetry package-mode, injected repo root into sys.path, and added _get_secret() reading env + st.secrets.",
+            res: "Clean one-click auto-deploys on both Render (gateway + /mcp) and Streamlit Community Cloud."
+          },
+          {
+            title: "2. Obsidian Telemetry Dashboard Overhaul (Zero Logic Changes)",
+            obs: "Default Streamlit widgets felt utilitarian before launch; initial visual pass also revealed KPI height unevenness, clipped Bypass cache toggle, and chart legend/title collisions.",
+            upg: "Redesigned dashboard/app.py & .streamlit/config.toml with layered obsidian surfaces, uniform-height bento KPI cards, Control Center sidebar, Query Composer, dark Plotly theme, and PASS/FAIL accuracy banner.",
+            res: "Verified across all 4 tabs in live 1440x900 desktop browser QA with 0 console errors and 116/116 tests intact."
+          }
+        ]
+      }
+    ];
+
+    const FEATURES = [
+      { cat: "Routing & Cache", badge: "violet", title: "Tier-0 Deterministic YAML Router", desc: "Resolves 57.7% of gold analytical queries (rankings, counts, grouped revenue, filters, lists) in 0.28 ms p50 at $0 LLM cost.", meta: "agent/router.py · semantic_layer.yaml" },
+      { cat: "Routing & Cache", badge: "cyan", title: "Local ONNX Semantic Cache (pgvector HNSW)", desc: "Embeds questions locally via BAAI/bge-small-en-v1.5 (6.69 ms p50, 0 embedding API calls) with dedicated 384d & 1536d partial HNSW indexes.", meta: "gateway/cache.py · Dockerfile" },
+      { cat: "Routing & Cache", badge: "emerald", title: "Constraint-Aware Semantic Guard", desc: "Extracts countries, statuses, categories, thresholds, dates & sort direction so opposite filters (US vs UK, completed vs cancelled) never collide (0% FP).", meta: "gateway/cache.py · test_semantic_precision.py" },
+      { cat: "Routing & Cache", badge: "cyan", title: "Live SQL Replay & DB Watermarks", desc: "Scoped to (tenant, model, schema_hash, watermark) and replays verified SQL live against Postgres so numbers stay fresh at $0 LLM cost.", meta: "agent/agent.py · mcp_server/server.py" },
+      { cat: "Routing & Cache", badge: "violet", title: "Schema-Aware Tier-2 Agent & Free-Tier Resilience", desc: "Pre-injects schema + llm_notes for 1-step SQL generation, preserves Gemini thought_signature turns, and applies bounded retries on 429/503.", meta: "agent/agent.py · gateway/main.py" },
+
+      { cat: "Security & PII", badge: "rose", title: "6-Layer Read-Only MCP SQL Firewall", desc: "sqlglot Postgres AST validation (single SELECT/WITH/UNION), schema lock, EXPLAIN cost cap, LIMIT 200 wrap, read-only DB role & 5s statement_timeout.", meta: "mcp_server/server.py · test_guardrails.py" },
+      { cat: "Security & PII", badge: "rose", title: "Column-Level PII Blocking & Masking", desc: "Blocks sensitive columns and SELECT * leaks at AST time (blocked_columns) and redacts masked_columns via email, last4, or hash post-execution.", meta: "mcp_server/server.py · test_pii_firewall.py" },
+      { cat: "Security & PII", badge: "amber", title: "Multi-Tenant Auth, RPM Limits & RLS Telemetry", desc: "Constant-time Bearer token auth, per-tenant sliding-window rate limits, and RLS-hardened public telemetry tables revoking anon/authenticated access.", meta: "gateway/main.py · db/init.sql" },
+
+      { cat: "DB Scale", badge: "emerald", title: "O(1) Watermarks & pg_stats Scaffolder", desc: "Uses pg_stat_user_tables + indexed MAX for watermarks and pg_stats.most_common_vals for scaffolder value sampling—zero full-table scans.", meta: "mcp_server/server.py · agent/scaffold.py" },
+      { cat: "DB Scale", badge: "emerald", title: "CONCURRENTLY Materialized View Rollups", desc: "Pre-aggregated daily sales, customer revenue, and product sales MVs with automatic Tier-0 routing, transparent base-table fallback & CLI/background refresh.", meta: "db/init.sql · db/refresh_rollups.py" },
+      { cat: "DB Scale", badge: "amber", title: "Recursive Plan-Tree EXPLAIN & Self-Correction", desc: "Walks full Postgres EXPLAIN JSON trees to block large Seq Scans & missing required filter predicates, returning actionable hints for Tier-2 recovery.", meta: "mcp_server/server.py · test_db_scale.py" },
+      { cat: "DB Scale", badge: "cyan", title: "Wide-Schema Top-K Pruning & 1M-Row Bench", desc: "Prunes 50–300 table schemas to top-K relevant tables + 1-hop FK neighbors, caps query cache via BoundedTTLCache, and ships an isolated 1M-row benchmarker.", meta: "agent/agent.py · evals/bench_scale.py" },
+
+      { cat: "Multi-Turn & UX", badge: "violet", title: "1-Command Postgres → YAML Scaffolder", desc: "Introspects any Postgres schema (tables, FKs, metrics, dimensions, partitions, MVs, PII heuristics) and outputs a validated semantic_layer.yaml.", meta: "agent/scaffold.py · test_scaffold.py" },
+      { cat: "Multi-Turn & UX", badge: "cyan", title: "Multi-Turn Follow-Ups, Auto-Charts & CSV", desc: "Per-tenant 5-turn SessionHistoryStore for follow-ups ('Now filter to US only'), automatic KPI/line/bar chart inference, and 1-click CSV download.", meta: "gateway/cache.py · agent/charts.py" },
+      { cat: "Multi-Turn & UX", badge: "emerald", title: "Self-Healing Feedback Flywheel", desc: "Thumbs-down immediately evicts bad tenant cache entries (+ optional webhook); thumbs-up pins verified SQL for 24h+ and previews evals/gold.json export.", meta: "gateway/main.py · dashboard/app.py" },
+      { cat: "Multi-Turn & UX", badge: "violet", title: "Obsidian Telemetry Streamlit Dashboard", desc: "4-tab observability console (Ask AI, Cost & Caching, Accuracy OFF vs ON, Quality & Drift) with bento KPIs, Control Center sidebar & dark Plotly charts.", meta: "dashboard/app.py · .streamlit/config.toml" },
+
+      { cat: "Ops & Deploy", badge: "amber", title: "Sampled LLM Re-Judge & Drift Webhooks", desc: "5% background judge checks cached vs fresh replies, logs 0–1 agreement scores, and fires Slack/Discord/JSON alerts on drift or eval regression.", meta: "gateway/judge.py · gateway/alerts.py" },
+      { cat: "Ops & Deploy", badge: "emerald", title: "CI/CD, 116 Tests & Multi-Cloud Deploy", desc: "116 automated tests across 9 suites, 32-question gold accuracy gate (<= 2.0 pt drop), pre-baked ONNX Docker image, Render/Railway/Cloud Run & Streamlit Cloud.", meta: ".github/workflows/ · Dockerfile · render.yaml" }
+    ];
+
+    const ROADMAP = [
+      {
+        prio: "P0 High Impact", badge: "rose",
+        title: "Streaming /ask Progress & Answer Tokens (SSE)",
+        desc: "Stream live step events (tier matched, SQL generated, EXPLAIN checked, rows fetched) and token deltas instead of waiting for full turn completion.",
+        today: "POST /ask waits until the entire SQL + LLM loop finishes before returning JSON.",
+        next: "Server-Sent Events (/ask/stream) with live step progress badges in the dashboard."
+      },
+      {
+        prio: "P0 High Impact", badge: "rose",
+        title: "Dynamic Few-Shot RAG from Verified Feedback",
+        desc: "Automatically retrieve the top-3 semantically similar thumbs-up (question, SQL) examples and inject them into Tier-2 prompts for novel queries.",
+        today: "Thumbs-up pins exact/paraphrase hits in question_cache and previews gold.json export.",
+        next: "Dynamic pgvector few-shot retrieval boosts first-try SQL accuracy on brand-new queries."
+      },
+      {
+        prio: "P0 High Impact", badge: "rose",
+        title: "End-User SSO Identity & Postgres RLS Pass-Through",
+        desc: "Verify OIDC/JWT user tokens and propagate user/tenant claims via SET LOCAL app.user_id inside each read-only transaction.",
+        today: "Shared GATEWAY_API_KEY + X-Tenant-Id header with a single read-only analyst role.",
+        next: "Per-user OIDC auth + Postgres Row-Level Security enforcing row isolation per analyst."
+      },
+      {
+        prio: "P0 High Impact", badge: "rose",
+        title: "Ambiguity Detection & 1-Click Clarifications",
+        desc: "Detect underspecified questions ('Show revenue growth' without timeframe or metric definition) and offer quick clarification chips before querying.",
+        today: "Tier-2 infers defaults from llm_notes without asking follow-up clarification.",
+        next: "Structured clarification turn with clickable options before executing expensive SQL."
+      },
+
+      {
+        prio: "P1 Enterprise Scale", badge: "amber",
+        title: "Multi-Warehouse Connectors (Snowflake, BigQuery, DuckDB)",
+        desc: "Abstract the MCP execution adapter to support cloud data warehouses and analytical engines using sqlglot's multi-dialect AST engine.",
+        today: "PostgreSQL & Supabase only (psycopg_pool + pg_stat metadata).",
+        next: "Pluggable dialect adapters for Snowflake, BigQuery, ClickHouse, DuckDB & MySQL."
+      },
+      {
+        prio: "P1 Enterprise Scale", badge: "amber",
+        title: "Automated Schema-Drift Detection & YAML Sync",
+        desc: "Detect newly added, renamed, or dropped production columns and warn operators or open an automated semantic_layer.yaml refresh PR.",
+        today: "Manual re-run of python -m agent.scaffold when underlying schema changes.",
+        next: "Scheduled schema diff check with drift alerts and automated YAML PR generation."
+      },
+      {
+        prio: "P1 Enterprise Scale", badge: "amber",
+        title: "Per-Tenant Spend Budgets & Circuit Breakers",
+        desc: "Enforce configurable daily/monthly USD and token ceilings per tenant with automatic fallback to Tier-0/Tier-1-only mode on budget cap.",
+        today: "Per-tenant requests-per-minute (RPM) rate limiter + cost tracking in calls.",
+        next: "Hard/soft USD budgets per tenant with webhook warnings and graceful degradation."
+      },
+      {
+        prio: "P1 Enterprise Scale", badge: "amber",
+        title: "OpenTelemetry (OTLP) Tracing & Prometheus /metrics",
+        desc: "Export distributed spans across Gateway → Router → ONNX → pgvector → MCP → Postgres and expose Prometheus counters/histograms.",
+        today: "Latency breakdown columns (cache_lookup_ms, upstream_ms) logged in Postgres calls.",
+        next: "Native OTLP trace export + /metrics scrape endpoint for Datadog, Grafana & Tempo."
+      },
+
+      {
+        prio: "P2 Analytics & UX", badge: "cyan",
+        title: "Multi-Step Root-Cause Analysis & Python Sandbox",
+        desc: "Support diagnostic 'Why did revenue drop in March?' workflows via multi-query plans and sandboxed statistical/cohort calculations.",
+        today: "Single-question SQL execution with 5-turn conversational context.",
+        next: "Automated variance decomposition, anomaly detection & cohort retention summaries."
+      },
+      {
+        prio: "P2 Analytics & UX", badge: "cyan",
+        title: "Richer Multi-Series & Natural-Language Charting",
+        desc: "Expand chart inference to stacked/grouped bars, multi-line series, scatter/funnel/geo plots, and user chart overrides.",
+        today: "Auto-infers single KPI card, 1-series line chart, or 1-series bar chart.",
+        next: "Multi-series Plotly specs + natural-language chart customization & saved views."
+      },
+      {
+        prio: "P2 Analytics & UX", badge: "cyan",
+        title: "Slack / Teams Bot & Scheduled KPI Digests",
+        desc: "Bring /ask directly into Slack/Teams channels and allow teams to schedule recurring KPI snapshots or threshold alerts.",
+        today: "Web dashboard + REST API + outbound drift/eval webhooks.",
+        next: "Native Slack/Teams slash commands, thread follow-ups & scheduled metric digests."
+      },
+      {
+        prio: "P2 Analytics & UX", badge: "cyan",
+        title: "Tier-2 Model Routing & 100+ Question Eval Benchmark",
+        desc: "Route simple Tier-2 misses to fast/cheap models and escalate complex multi-CTE queries to stronger reasoning models, validated on a larger gold suite.",
+        today: "Single configured LLM_MODEL for all Tier-2 misses; 32-question gold.json suite.",
+        next: "Complexity-aware model router + 100+ multi-turn, ambiguous & cross-schema evals."
+      }
+    ];
+
+    let activePhase = "p1";
+    let activeFeatCat = "All";
+    let activeRoadmapPrio = "All";
+
+    function renderPhases() {
+      const sel = document.getElementById("phaseSelector");
+      sel.innerHTML = PHASES.map(p => `
+        <div class="prog-step ${p.id === activePhase ? "active" : ""}" onclick="selectPhase('${p.id}')">
+          <div class="prog-phase">${p.phase}</div>
+          <div class="prog-name">${p.shortName}</div>
+          <div class="bar-track"><div class="bar-fill" style="width:${p.pct}%"></div></div>
+          <div class="prog-meta">
+            <span>${p.testLabel}</span>
+            <span>${p.commits[0]}</span>
+          </div>
+        </div>
+      `).join("");
+
+      const cur = PHASES.find(p => p.id === activePhase);
+      const det = document.getElementById("phaseDetail");
+      det.innerHTML = `
+        <div class="tl-header">
+          <div>
+            <div class="section-kicker" style="margin-bottom:4px;">${cur.phase}</div>
+            <div class="tl-title">${cur.title}</div>
+          </div>
+          <div class="tl-commits">
+            <span class="chip emerald">${cur.highlight}</span>
+            ${cur.commits.map(c => `<span class="chip">commit ${c}</span>`).join("")}
+          </div>
+        </div>
+        <div class="iter-list">
+          ${cur.items.map(it => `
+            <div class="iter-item">
+              <h4>${it.title}</h4>
+              <div class="loop-grid">
+                <div class="loop-box">
+                  <span class="loop-tag obs">1 · Result / Bottleneck Observed</span>
+                  ${it.obs}
+                </div>
+                <div class="loop-box">
+                  <span class="loop-tag upg">2 · Engineering Upgrade</span>
+                  ${it.upg}
+                </div>
+                <div class="loop-box">
+                  <span class="loop-tag res">3 · Verified Outcome</span>
+                  ${it.res}
+                </div>
+              </div>
+            </div>
+          `).join("")}
+        </div>
+      `;
+    }
+
+    function selectPhase(id) {
+      activePhase = id;
+      renderPhases();
+    }
+
+    function renderFeatures() {
+      const cats = ["All", ...new Set(FEATURES.map(f => f.cat))];
+      document.getElementById("featureFilters").innerHTML = cats.map(c => `
+        <button class="filter-btn ${c === activeFeatCat ? "active" : ""}" onclick="setFeatCat('${c}')">${c}</button>
+      `).join("");
+
+      const filtered = activeFeatCat === "All" ? FEATURES : FEATURES.filter(f => f.cat === activeFeatCat);
+      document.getElementById("featureGrid").innerHTML = filtered.map(f => `
+        <div class="feat-card">
+          <div class="feat-top">
+            <span class="chip ${f.badge}">${f.cat}</span>
+          </div>
+          <h3>${f.title}</h3>
+          <p>${f.desc}</p>
+          <div class="feat-meta">${f.meta}</div>
+        </div>
+      `).join("");
+    }
+
+    function setFeatCat(c) {
+      activeFeatCat = c;
+      renderFeatures();
+    }
+
+    function renderRoadmap() {
+      const prios = ["All", "P0 High Impact", "P1 Enterprise Scale", "P2 Analytics & UX"];
+      document.getElementById("roadmapFilters").innerHTML = prios.map(p => `
+        <button class="filter-btn ${p === activeRoadmapPrio ? "active" : ""}" onclick="setRoadmapPrio('${p}')">${p}</button>
+      `).join("");
+
+      const filtered = activeRoadmapPrio === "All" ? ROADMAP : ROADMAP.filter(r => r.prio === activeRoadmapPrio);
+      document.getElementById("roadmapGrid").innerHTML = filtered.map(r => `
+        <div class="feat-card">
+          <div class="feat-top">
+            <span class="chip ${r.badge}">${r.prio}</span>
+            <span class="chip">Not Built Yet</span>
+          </div>
+          <h3>${r.title}</h3>
+          <p>${r.desc}</p>
+          <div class="compare-row">
+            <div class="compare-pill today">
+              <strong>Today</strong>
+              ${r.today}
+            </div>
+            <div class="compare-pill next">
+              <strong>Future Target</strong>
+              ${r.next}
+            </div>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function setRoadmapPrio(p) {
+      activeRoadmapPrio = p;
+      renderRoadmap();
+    }
+
+    renderPhases();
+    renderFeatures();
+    renderRoadmap();
+  </script>
+</body>
+</html>
