@@ -136,6 +136,9 @@ class ForeignKeyInfo:
 class TableInfo:
     name: str
     columns: tuple[ColumnInfo, ...]
+    kind: str = "table"
+    approx_rows: int = 0
+    partition_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -196,6 +199,26 @@ def classify_pii_column(col_name: str) -> tuple[str | None, str | None]:
     return None, None
 
 
+_SAMPLE_FALLBACK_MAX_ROWS = 50_000
+
+
+def parse_pg_mcv_array(raw: Any, max_distinct: int = 20) -> tuple[str, ...]:
+    """Extract distinct string values from Postgres pg_stats.most_common_vals::text[]."""
+    if not raw:
+        return ()
+    if isinstance(raw, (list, tuple)):
+        vals = [str(v).strip() for v in raw if v is not None and str(v).strip()]
+        return tuple(vals[:max_distinct]) if 1 <= len(vals) <= max_distinct else ()
+    text = str(raw).strip()
+    if text.startswith("{") and text.endswith("}"):
+        inner = text[1:-1]
+        if not inner:
+            return ()
+        vals = [part.strip().strip('"') for part in inner.split(",") if part.strip()]
+        return tuple(vals[:max_distinct]) if 1 <= len(vals) <= max_distinct else ()
+    return ()
+
+
 def introspect_postgres_schema(
     dsn: str,
     schema: str,
@@ -204,20 +227,51 @@ def introspect_postgres_schema(
     max_distinct: int = 20,
     timeout_ms: int = 5000,
 ) -> SchemaSnapshot:
-    """Introspect tables, columns, PKs, FKs, and optional low-cardinality values from Postgres."""
+    """Introspect tables, partitioned tables, MVs, PKs, FKs, and O(1) pg_stats values."""
     if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", schema):
         raise ValueError(f"Invalid Postgres schema identifier: {schema!r}")
+
+    relkind_labels = {"r": "table", "p": "partitioned_table", "m": "materialized_view"}
 
     with psycopg.connect(dsn) as conn:
         conn.read_only = True
         with conn.cursor() as cur:
             cur.execute(f"SET statement_timeout = {int(timeout_ms)}")
 
+            # Discover tables, partitioned parents (excluding child leaf partitions), and MVs
             cur.execute(
-                """SELECT table_name, column_name, data_type, is_nullable
-                   FROM information_schema.columns
-                   WHERE table_schema = %s
-                   ORDER BY table_name, ordinal_position""",
+                """SELECT c.relname,
+                          c.relkind,
+                          GREATEST(COALESCE(c.reltuples, 0)::bigint, 0) AS approx_rows,
+                          COALESCE(pg_get_partkeydef(c.oid), '') AS part_key
+                   FROM pg_class c
+                   JOIN pg_namespace n ON n.oid = c.relnamespace
+                   WHERE n.nspname = %s
+                     AND c.relkind IN ('r', 'p', 'm')
+                     AND NOT c.relispartition
+                   ORDER BY c.relname""",
+                (schema,),
+            )
+            rel_meta: dict[str, tuple[str, int, str]] = {
+                str(name): (relkind_labels.get(str(kind), "table"), int(rows or 0), str(pkey or ""))
+                for name, kind, rows, pkey in cur.fetchall()
+            }
+
+            # Read columns from pg_attribute so partitioned tables AND MVs are included
+            cur.execute(
+                """SELECT c.relname,
+                          a.attname,
+                          format_type(a.atttypid, a.atttypmod) AS data_type,
+                          NOT a.attnotnull AS is_nullable
+                   FROM pg_attribute a
+                   JOIN pg_class c ON c.oid = a.attrelid
+                   JOIN pg_namespace n ON n.oid = c.relnamespace
+                   WHERE n.nspname = %s
+                     AND c.relkind IN ('r', 'p', 'm')
+                     AND NOT c.relispartition
+                     AND a.attnum > 0
+                     AND NOT a.attisdropped
+                   ORDER BY c.relname, a.attnum""",
                 (schema,),
             )
             col_rows = cur.fetchall()
@@ -258,6 +312,28 @@ def introspect_postgres_schema(
                 for ft, fc, tt, tc_ in cur.fetchall()
             )
 
+            # O(1) schema-wide pg_stats lookup (0 table pages scanned)
+            pg_stats_mcv: dict[tuple[str, str], tuple[str, ...]] = {}
+            if sample_values:
+                try:
+                    cur.execute(
+                        """SELECT tablename, attname, most_common_vals::text[], n_distinct
+                           FROM pg_stats
+                           WHERE schemaname = %s
+                             AND most_common_vals IS NOT NULL""",
+                        (schema,),
+                    )
+                    for st_tbl, st_col, mcv, n_dist in cur.fetchall():
+                        # Only accept low-cardinality columns (positive n_distinct <= max_distinct)
+                        if n_dist is not None and float(n_dist) > max_distinct:
+                            continue
+                        parsed = parse_pg_mcv_array(mcv, max_distinct=max_distinct)
+                        if parsed:
+                            pg_stats_mcv[(str(st_tbl), str(st_col))] = parsed
+                except psycopg.Error:
+                    conn.rollback()
+                    cur.execute(f"SET statement_timeout = {int(timeout_ms)}")
+
             by_table: dict[str, list[ColumnInfo]] = {}
             for tbl, col, dtype, nullable in col_rows:
                 t_name, c_name, d_type = str(tbl), str(col), str(dtype).lower()
@@ -266,36 +342,60 @@ def introspect_postgres_schema(
                 if (
                     sample_values
                     and pii_kind is None
-                    and d_type in _TEXT_TYPES
+                    and (d_type in _TEXT_TYPES or d_type.startswith("character"))
                     and not c_name.lower().endswith("_id")
                     and c_name.lower() not in _LABEL_COLUMN_HINTS
                 ):
-                    try:
-                        cur.execute(
-                            f'SELECT DISTINCT "{c_name}"::text '
-                            f'FROM "{schema}"."{t_name}" '
-                            f'WHERE "{c_name}" IS NOT NULL '
-                            f"ORDER BY 1 LIMIT %s",
-                            (max_distinct + 1,),
-                        )
-                        vals = [str(r[0]) for r in cur.fetchall() if str(r[0]).strip()]
-                        if 1 <= len(vals) <= max_distinct:
-                            distinct_vals = tuple(vals)
-                    except psycopg.Error:
-                        conn.rollback()
-                        cur.execute(f"SET statement_timeout = {int(timeout_ms)}")
+                    if (t_name, c_name) in pg_stats_mcv:
+                        distinct_vals = pg_stats_mcv[(t_name, c_name)]
+                    else:
+                        kind, approx_rows, _ = rel_meta.get(t_name, ("table", 0, ""))
+                        try:
+                            if approx_rows > _SAMPLE_FALLBACK_MAX_ROWS and kind == "table":
+                                cur.execute(
+                                    f'SELECT DISTINCT "{c_name}"::text '
+                                    f'FROM "{schema}"."{t_name}" TABLESAMPLE SYSTEM (1) '
+                                    f'WHERE "{c_name}" IS NOT NULL '
+                                    f"ORDER BY 1 LIMIT %s",
+                                    (max_distinct + 1,),
+                                )
+                            elif approx_rows <= _SAMPLE_FALLBACK_MAX_ROWS:
+                                cur.execute(
+                                    f'SELECT DISTINCT "{c_name}"::text '
+                                    f'FROM "{schema}"."{t_name}" '
+                                    f'WHERE "{c_name}" IS NOT NULL '
+                                    f"ORDER BY 1 LIMIT %s",
+                                    (max_distinct + 1,),
+                                )
+                            else:
+                                cur.execute("SELECT NULL WHERE FALSE")
+                            vals = [str(r[0]) for r in cur.fetchall() if str(r[0]).strip()]
+                            if 1 <= len(vals) <= max_distinct:
+                                distinct_vals = tuple(vals)
+                        except psycopg.Error:
+                            conn.rollback()
+                            cur.execute(f"SET statement_timeout = {int(timeout_ms)}")
 
                 by_table.setdefault(t_name, []).append(
                     ColumnInfo(
                         name=c_name,
                         data_type=d_type,
-                        is_nullable=(str(nullable).upper() == "YES"),
+                        is_nullable=bool(nullable),
                         is_primary_key=((t_name, c_name) in pk_set),
                         distinct_values=distinct_vals,
                     )
                 )
 
-    tables = tuple(TableInfo(name=t, columns=tuple(cols)) for t, cols in by_table.items())
+    tables = tuple(
+        TableInfo(
+            name=t,
+            columns=tuple(cols),
+            kind=rel_meta.get(t, ("table", 0, ""))[0],
+            approx_rows=rel_meta.get(t, ("table", 0, ""))[1],
+            partition_key=rel_meta.get(t, ("table", 0, ""))[2],
+        )
+        for t, cols in by_table.items()
+    )
     return SchemaSnapshot(schema=schema, tables=tables, foreign_keys=fks)
 
 
@@ -304,8 +404,13 @@ def build_semantic_layer_dict(snapshot: SchemaSnapshot) -> dict[str, Any]:
     if not snapshot.tables:
         raise ValueError(f"No tables found in schema '{snapshot.schema}'.")
 
+    base_tables = [t for t in snapshot.tables if t.kind != "materialized_view"] or list(
+        snapshot.tables
+    )
+    mv_tables = [t for t in snapshot.tables if t.kind == "materialized_view"]
+
     used_aliases: set[str] = set()
-    aliases: dict[str, str] = {t.name: _make_alias(t.name, used_aliases) for t in snapshot.tables}
+    aliases: dict[str, str] = {t.name: _make_alias(t.name, used_aliases) for t in base_tables}
     fk_columns = {(fk.from_table, fk.from_column) for fk in snapshot.foreign_keys}
 
     entities: dict[str, Any] = {}
@@ -317,9 +422,24 @@ def build_semantic_layer_dict(snapshot: SchemaSnapshot) -> dict[str, Any]:
     masked_pii: dict[str, dict[str, str]] = {}
     dimensions: dict[str, Any] = {}
     metrics: dict[str, Any] = {}
+    rollups: dict[str, Any] = {}
     llm_notes: list[str] = []
 
-    for idx, tbl in enumerate(snapshot.tables):
+    for mv in mv_tables:
+        rollups[mv.name] = {
+            "view": mv.name,
+            "base_tables": [],
+            "grain": [c.name for c in mv.columns[:4]],
+            "description": f"Pre-aggregated materialized view '{mv.name}'.",
+            "intents": {},
+        }
+
+    for idx, tbl in enumerate(base_tables):
+        if tbl.partition_key:
+            llm_notes.append(
+                f"{tbl.name} is partitioned by {tbl.partition_key}; "
+                "filter on the partition key for partition pruning."
+            )
         wm_count_tables.append(tbl.name)
         alias = aliases[tbl.name]
         pk_cols = [c.name for c in tbl.columns if c.is_primary_key]
@@ -457,6 +577,7 @@ def build_semantic_layer_dict(snapshot: SchemaSnapshot) -> dict[str, Any]:
         "schema": snapshot.schema,
         "llm_notes": llm_notes or [f"Primary analytics schema is '{snapshot.schema}'."],
         "watermark": {
+            "mode": "fast",
             "count_tables": wm_count_tables,
             "max_columns": wm_max_columns,
         },
@@ -465,6 +586,7 @@ def build_semantic_layer_dict(snapshot: SchemaSnapshot) -> dict[str, Any]:
         "dimensions": dimensions,
         "metrics": metrics,
         "rankings": [],
+        "rollups": rollups,
         "guardrails": {
             "blocked_tokens": [
                 "delete",
@@ -494,7 +616,7 @@ def build_semantic_layer_dict(snapshot: SchemaSnapshot) -> dict[str, Any]:
                 "having",
             ],
             "complex_phrases": ["more than", "greater than", "less than"],
-            "entity_id_words": [_singularize(t.name) for t in snapshot.tables],
+            "entity_id_words": [_singularize(t.name) for t in base_tables],
         },
         "pii": {
             "blocked_columns": blocked_pii,

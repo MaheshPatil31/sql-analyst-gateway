@@ -26,6 +26,18 @@ services:
         value: "300"
       - key: RESOURCE_CACHE_TTL_S
         value: "8"
+      - key: USE_ROLLUPS
+        value: "true"
+      - key: MAX_SEQ_SCAN_ROWS
+        value: "500000"
+      - key: QUERY_CACHE_MAX_ENTRIES
+        value: "512"
+      - key: MAX_PROMPT_TABLES
+        value: "20"
+      - key: ANALYST_WORK_MEM
+        value: "16MB"
+      - key: ROLLUP_REFRESH_INTERVAL_SECONDS
+        value: "300"
       - key: RATE_LIMIT_RPM
         value: "60"
       - key: SAMPLE_RATE

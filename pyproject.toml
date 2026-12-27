@@ -20,7 +20,7 @@ dev = ["pytest>=8", "ruff"]
 dashboard = ["streamlit", "pandas", "plotly"]
 
 [tool.setuptools]
-packages = ["mcp_server", "agent", "gateway", "evals"]
+packages = ["mcp_server", "agent", "gateway", "evals", "db"]
 
 [tool.pytest.ini_options]
 testpaths = ["evals"]

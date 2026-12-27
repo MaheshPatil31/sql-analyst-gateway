@@ -14,6 +14,7 @@ WORKDIR /app
 # Install project metadata first for layer caching
 COPY pyproject.toml README.md semantic_layer.yaml ./
 COPY agent ./agent
+COPY db ./db
 COPY gateway ./gateway
 COPY mcp_server ./mcp_server
 COPY evals ./evals

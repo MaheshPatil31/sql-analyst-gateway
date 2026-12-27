@@ -107,3 +107,26 @@ The scaffolder introspects `information_schema` tables, PKs, FKs (`joins`), date
 - `entities`, `joins`, `dimensions`, `metrics`, `rankings`: Drive Tier-0 direct SQL generation and synonym matching.
 - `llm_notes`: Inject business rules (e.g., *"Revenue excludes cancelled orders"*) directly into the Tier-2 system prompt.
 - `guardrails`: Define out-of-schema/unsafe refusal terms before any LLM call is made.
+
+---
+
+## 5. Million-Row Database Read Efficiency
+
+Eliminating LLM calls only solves half the latency problem: on a real-world company Postgres database with **1M–100M+ rows** and **50–300 tables**, reading the database naively still causes multi-second scans or OOMs. SQL Analyst Gateway addresses every read layer:
+
+1. **O(1) Metadata & Zero-Scan Introspection**
+   - **`schema://watermark` (`watermark.mode: fast`):** Reads `pg_stat_user_tables` (`n_live_tup`, `n_tup_ins`, `n_tup_upd`, `n_tup_del`) via `to_regclass(...)` plus indexed `MAX(...)` markers instead of full-table `SELECT COUNT(*)` scans.
+   - **`agent/scaffold.py --sample-values`:** Pulls low-cardinality values in O(1) from `pg_stats.most_common_vals` (falling back to `TABLESAMPLE SYSTEM (1)` for huge unanalyzed tables) and excludes child partition leaves (`NOT c.relispartition`).
+   - **SQL-Pushed `/stats` (`gateway/cache.py`):** Computes `COUNT(*) FILTER`, `SUM`, and `percentile_cont(0.50 / 0.95)` inside Postgres so telemetry stays O(1) memory even with millions of logged calls.
+2. **PostgreSQL Physical Layer & Declarative Rollups (`db/init.sql`, `db/refresh_rollups.py`, `semantic_layer.yaml`)**
+   - Adds FK, composite equality-before-range, covering `INCLUDE`, and BRIN indexes plus `CONCURRENTLY`-refreshable Materialized Views (`mv_daily_sales_summary`, `mv_customer_revenue`, `mv_product_sales`).
+   - Tier-0 routes matching intents to `rollup_sql` first and transparently falls back to indexed base tables if an MV is absent or `bypass_rollups: true` is passed to `POST /ask`.
+   - Refresh on demand via `python -m db.refresh_rollups` or periodically via `ROLLUP_REFRESH_INTERVAL_SECONDS`.
+3. **Plan-Tree `EXPLAIN` Guardrails & Self-Correction (`mcp_server/server.py`)**
+   - Walks the entire `EXPLAIN (FORMAT JSON)` tree to block runaway `Total Cost > MAX_QUERY_COST`, large unindexed `Seq Scan` nodes (`Plan Rows > MAX_SEQ_SCAN_ROWS`), and missing `required_filter_columns` on guarded fact tables—returning actionable hints (indexed columns, partition keys, recommended rollups) so Tier-2 self-corrects in 1 step.
+   - Uses a thread-safe `BoundedTTLCache` (`QUERY_CACHE_MAX_ENTRIES=512`), Supavisor-safe session limits (`work_mem`, `idle_in_transaction_session_timeout`), and supports read-replica lag reporting in `GET /healthz`.
+4. **Scale-Aware `schema://main` & Wide-Schema Top-K Pruning (`agent/agent.py`)**
+   - Single-roundtrip `schema://main` annotates tables, partitioned tables (`relkind = 'p'`), and materialized views (`relkind = 'm'`) with `~approx_rows`, partition keys, and indexed columns.
+   - When a company schema exceeds `MAX_PROMPT_TABLES` (default `20`), `prune_schema_for_question()` selects the top-K relevant tables plus 1-hop FK neighbors and matching rollups.
+5. **Safe Million-Row Benchmark (`evals/bench_scale.py`)**
+   - Run `python -m evals.bench_scale --rows 1000000 --include-partitioned --cleanup` against an isolated benchmark schema to verify before/after speedups without touching `shop` or `public`.

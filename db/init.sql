@@ -70,6 +70,105 @@ FROM (
 JOIN shop.products AS pr ON pr.id = x.p
 ON CONFLICT (order_id, product_id) DO NOTHING;
 
+-- Production indexes (FK, composite equality-before-range, covering INCLUDE, and BRIN)
+CREATE INDEX IF NOT EXISTS idx_customers_country_id
+  ON shop.customers (country) INCLUDE (name);
+CREATE INDEX IF NOT EXISTS idx_customers_created_at
+  ON shop.customers (created_at);
+CREATE INDEX IF NOT EXISTS idx_products_category_price
+  ON shop.products (category, price DESC) INCLUDE (name);
+CREATE INDEX IF NOT EXISTS idx_orders_customer_status
+  ON shop.orders (customer_id, status) INCLUDE (order_date);
+CREATE INDEX IF NOT EXISTS idx_orders_status_date
+  ON shop.orders (status, order_date) INCLUDE (customer_id);
+CREATE INDEX IF NOT EXISTS idx_orders_order_date_brin
+  ON shop.orders USING brin (order_date);
+CREATE INDEX IF NOT EXISTS idx_order_items_order_covering
+  ON shop.order_items (order_id) INCLUDE (product_id, quantity, unit_price);
+CREATE INDEX IF NOT EXISTS idx_order_items_product_covering
+  ON shop.order_items (product_id) INCLUDE (order_id, quantity, unit_price);
+
+-- Pre-aggregated Materialized Views (UNIQUE indexes enable non-blocking CONCURRENTLY refresh)
+CREATE MATERIALIZED VIEW IF NOT EXISTS shop.mv_daily_sales_summary AS
+SELECT
+  o.order_date,
+  o.status,
+  c.country,
+  p.category,
+  COUNT(DISTINCT o.id) AS order_count,
+  SUM(oi.quantity) AS total_quantity,
+  SUM(oi.quantity * oi.unit_price) AS revenue
+FROM shop.orders o
+JOIN shop.customers c ON c.id = o.customer_id
+JOIN shop.order_items oi ON oi.order_id = o.id
+JOIN shop.products p ON p.id = oi.product_id
+GROUP BY o.order_date, o.status, c.country, p.category;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mv_daily_sales_summary_pk
+  ON shop.mv_daily_sales_summary (order_date, status, country, category);
+CREATE INDEX IF NOT EXISTS idx_mv_daily_sales_summary_status_cat
+  ON shop.mv_daily_sales_summary (status, category) INCLUDE (revenue, total_quantity);
+CREATE INDEX IF NOT EXISTS idx_mv_daily_sales_summary_status_country
+  ON shop.mv_daily_sales_summary (status, country) INCLUDE (revenue, total_quantity);
+COMMENT ON MATERIALIZED VIEW shop.mv_daily_sales_summary IS
+  'Pre-aggregated daily sales rollup by (order_date, status, country, category).';
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS shop.mv_customer_revenue AS
+SELECT
+  c.id AS customer_id,
+  c.name AS customer_name,
+  c.country,
+  o.status,
+  COUNT(DISTINCT o.id) AS order_count,
+  SUM(oi.quantity * oi.unit_price) AS revenue
+FROM shop.customers c
+JOIN shop.orders o ON o.customer_id = c.id
+JOIN shop.order_items oi ON oi.order_id = o.id
+GROUP BY c.id, c.name, c.country, o.status;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mv_customer_revenue_pk
+  ON shop.mv_customer_revenue (customer_id, status);
+CREATE INDEX IF NOT EXISTS idx_mv_customer_revenue_rank
+  ON shop.mv_customer_revenue (status, revenue DESC, customer_id ASC)
+  INCLUDE (customer_name, country);
+CREATE INDEX IF NOT EXISTS idx_mv_customer_revenue_country_rank
+  ON shop.mv_customer_revenue (status, country, revenue DESC, customer_id ASC)
+  INCLUDE (customer_name);
+COMMENT ON MATERIALIZED VIEW shop.mv_customer_revenue IS
+  'Pre-aggregated customer spend rollup by (customer_id, status) for fast top-N buyer rankings.';
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS shop.mv_product_sales AS
+SELECT
+  p.id AS product_id,
+  p.name AS product_name,
+  p.category,
+  o.status,
+  SUM(oi.quantity) AS total_qty,
+  SUM(oi.quantity * oi.unit_price) AS revenue
+FROM shop.products p
+JOIN shop.order_items oi ON oi.product_id = p.id
+JOIN shop.orders o ON o.id = oi.order_id
+GROUP BY p.id, p.name, p.category, o.status;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mv_product_sales_pk
+  ON shop.mv_product_sales (product_id, status);
+CREATE INDEX IF NOT EXISTS idx_mv_product_sales_rev_rank
+  ON shop.mv_product_sales (status, revenue DESC, product_id ASC)
+  INCLUDE (product_name, category, total_qty);
+CREATE INDEX IF NOT EXISTS idx_mv_product_sales_qty_rank
+  ON shop.mv_product_sales (status, total_qty DESC, product_id ASC)
+  INCLUDE (product_name, category, revenue);
+COMMENT ON MATERIALIZED VIEW shop.mv_product_sales IS
+  'Pre-aggregated product sales rollup by (product_id, status) for fast top-N seller rankings.';
+
+ANALYZE shop.customers;
+ANALYZE shop.products;
+ANALYZE shop.orders;
+ANALYZE shop.order_items;
+ANALYZE shop.mv_daily_sales_summary;
+ANALYZE shop.mv_customer_revenue;
+ANALYZE shop.mv_product_sales;
+
 -- Read-only analyst role
 DO $$ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'analyst') THEN

@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from agent.agent import ask as agent_ask
+from db.refresh_rollups import configured_rollup_views, refresh_materialized_views_async
 from gateway.alerts import send_alert_async
 from gateway.cache import (
     PostgresStore,
@@ -63,6 +64,7 @@ class GatewaySettings(BaseSettings):
     mcp_server_url: str = ""
     mount_mcp: bool = True
     cache_prune_interval_seconds: float = 300.0
+    rollup_refresh_interval_seconds: float = 0.0
     alert_webhook_url: str = ""
 
     @property
@@ -157,8 +159,27 @@ def create_app(
                 except Exception as e:  # noqa: BLE001 - background pruning must never crash gateway
                     print(f"[gateway] cache prune failed: {e}", file=sys.stderr)
 
+        async def _rollup_refresh_loop() -> None:
+            while True:
+                await asyncio.sleep(cfg.rollup_refresh_interval_seconds)
+                try:
+                    schema, views = configured_rollup_views()
+                    if views:
+                        await refresh_materialized_views_async(
+                            cfg.admin_database_url, schema, views, concurrently=True
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001 - background refresh must never crash gateway
+                    print(f"[gateway] rollup refresh failed: {e}", file=sys.stderr)
+
         prune_task = (
             asyncio.create_task(_prune_loop()) if cfg.cache_prune_interval_seconds > 0 else None
+        )
+        rollup_task = (
+            asyncio.create_task(_rollup_refresh_loop())
+            if cfg.rollup_refresh_interval_seconds > 0 and isinstance(backing_store, PostgresStore)
+            else None
         )
         try:
             if mcp_srv is not None:
@@ -167,10 +188,11 @@ def create_app(
             else:
                 yield
         finally:
-            if prune_task is not None:
-                prune_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await prune_task
+            for bg_task in (prune_task, rollup_task):
+                if bg_task is not None:
+                    bg_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await bg_task
             if external_mcp_client is not None:
                 await external_mcp_client.aclose()
                 external_mcp_client = None
@@ -232,7 +254,12 @@ def create_app(
             await backing_store.ping()
         except Exception as e:  # noqa: BLE001 - surface any DB error as 503 health check
             return JSONResponse(status_code=503, content={"status": "error", "db": str(e)})
-        return {"status": "ok", "db": "ok"}
+        body: dict[str, Any] = {"status": "ok", "db": "ok"}
+        if isinstance(backing_store, PostgresStore):
+            lag = await backing_store.replica_lag_seconds()
+            if lag is not None:
+                body["replica_lag_seconds"] = round(lag, 3)
+        return body
 
     @app.get("/stats")
     async def stats(request: Request):
@@ -582,20 +609,27 @@ def create_app(
             session_store.clear_session(tenant_id, session_id)
         history = session_store.get_history(tenant_id, session_id) if session_id else []
         bypass_cache = bool(payload.get("bypass_cache", False))
-        extra_headers = {"X-Cache-Bypass": "1"} if bypass_cache else None
+        bypass_rollups = bool(payload.get("bypass_rollups", False))
+        extra_headers: dict[str, str] = {}
+        if bypass_cache:
+            extra_headers["X-Cache-Bypass"] = "1"
+        if bypass_rollups:
+            extra_headers["X-Rollup-Bypass"] = "1"
+        resolved_extra_headers = extra_headers or None
         api_key = cfg.gateway_api_key or cfg.llm_api_key or "local-gateway"
         mcp_url = cfg.mcp_server_url.strip()
 
         if mcp_url:
             result = await agent_ask(
                 question=question,
-                extra_headers=extra_headers,
+                extra_headers=resolved_extra_headers,
                 base_url="http://gateway.local/v1",
                 api_key=api_key,
                 model=cfg.llm_model,
                 tenant_id=tenant_id,
                 use_question_cache=True,
                 use_direct_router=True,
+                use_rollups=not bypass_rollups,
                 http_client=internal_client,
                 mcp_server_url=mcp_url,
                 mcp_http_client=external_mcp_client,
@@ -605,13 +639,14 @@ def create_app(
         elif cfg.mount_mcp and internal_client is not None:
             result = await agent_ask(
                 question=question,
-                extra_headers=extra_headers,
+                extra_headers=resolved_extra_headers,
                 base_url="http://gateway.local/v1",
                 api_key=api_key,
                 model=cfg.llm_model,
                 tenant_id=tenant_id,
                 use_question_cache=True,
                 use_direct_router=True,
+                use_rollups=not bypass_rollups,
                 http_client=internal_client,
                 mcp_server_url="http://gateway.local/mcp",
                 mcp_http_client=internal_client,
@@ -623,11 +658,12 @@ def create_app(
             result = await asyncio.to_thread(
                 _run_agent_in_thread,
                 question=question,
-                extra_headers=extra_headers,
+                extra_headers=resolved_extra_headers,
                 base_url=self_base,
                 api_key=api_key,
                 model=cfg.llm_model,
                 tenant_id=tenant_id,
+                use_rollups=not bypass_rollups,
                 history=history,
             )
         if result.get("route") == "direct_db" and (mcp_url or cfg.mount_mcp):

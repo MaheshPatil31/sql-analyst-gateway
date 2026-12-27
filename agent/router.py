@@ -23,6 +23,63 @@ class RouteDecision:
     sql: str
     slots: dict[str, Any]
     label: str
+    rollup_sql: str | None = None
+    rollup_name: str | None = None
+
+
+_SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _attach_rollup(
+    decision: RouteDecision,
+    layer: SemanticLayer,
+    *,
+    use_rollups: bool = False,
+) -> RouteDecision:
+    """Attach a pre-aggregated materialized view SQL query when a rollup handles this intent."""
+    match = layer.rollup_for_intent(decision.intent)
+    if match is None:
+        return decision
+    spec, template = match
+
+    ctx: dict[str, Any] = {"schema": layer.schema}
+    for dim_name, dim_spec in layer.dimensions.items():
+        if dim_name in decision.slots and decision.slots[dim_name] is not None:
+            val_sql = sql_literal(str(decision.slots[dim_name]))
+            ctx[dim_name] = val_sql
+            ctx[f"{dim_name}_and"] = f" AND {dim_spec.column} = {val_sql}"
+        else:
+            default_val = dim_spec.default_value
+            ctx[dim_name] = sql_literal(default_val) if default_val is not None else ""
+            ctx[f"{dim_name}_and"] = ""
+
+    raw_limit = decision.slots.get("limit")
+    if raw_limit is not None:
+        ctx["limit"] = max(1, min(int(raw_limit), 50))
+    else:
+        ctx["limit"] = 5
+
+    metric_alias = str(decision.slots.get("metric") or "revenue").strip()
+    if not _SAFE_IDENT_RE.match(metric_alias):
+        return decision
+    ctx["metric_alias"] = metric_alias
+    ctx["metric_col"] = metric_alias
+
+    try:
+        rendered = template.format(**ctx).strip()
+    except (KeyError, ValueError):
+        return decision
+    if not rendered:
+        return decision
+
+    return RouteDecision(
+        intent=decision.intent,
+        sql=rendered if use_rollups else decision.sql,
+        slots=decision.slots,
+        label=decision.label,
+        rollup_sql=rendered,
+        rollup_name=spec.view,
+    )
 
 
 def _tokenize(text: str) -> list[str]:
@@ -463,6 +520,7 @@ def route_question(
     question: str,
     *,
     layer: SemanticLayer | None = None,
+    use_rollups: bool = False,
 ) -> RouteDecision | None:
     """Map a simple analytics question to safe read-only SQL, or None to defer to cache/LLM."""
     raw = (question or "").strip()
@@ -488,16 +546,22 @@ def route_question(
     ):
         decision = matcher()
         if decision is not None:
-            return decision
+            return _attach_rollup(decision, sem, use_rollups=use_rollups)
     return None
 
 
-def format_direct_answer(decision: RouteDecision, raw_mcp_json: str) -> str:
+def format_direct_answer(
+    decision: RouteDecision,
+    raw_mcp_json: str,
+    *,
+    executed_sql: str | None = None,
+) -> str:
     """Format MCP run_query JSON into a concise Markdown answer with executed SQL."""
+    shown_sql = executed_sql or decision.sql
     try:
         data = json.loads(raw_mcp_json)
     except ValueError:
-        return f"{raw_mcp_json}\n\n```sql\n{decision.sql}\n```"
+        return f"{raw_mcp_json}\n\n```sql\n{shown_sql}\n```"
 
     cols = list(data.get("columns") or [])
     rows = list(data.get("rows") or [])
@@ -516,4 +580,4 @@ def format_direct_answer(decision: RouteDecision, raw_mcp_json: str) -> str:
         if len(rows) > 50:
             body += f"\n\n_(Showing 50 of {len(rows)} rows.)_"
 
-    return f"{body}\n\n```sql\n{decision.sql}\n```"
+    return f"{body}\n\n```sql\n{shown_sql}\n```"

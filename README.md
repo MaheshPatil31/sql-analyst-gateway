@@ -29,7 +29,8 @@ Every company sits on valuable PostgreSQL data, yet non-technical teams (founder
 | **Slow UX (3–5s waits)** | Every question waits on external embedding + multi-turn LLM roundtrips | **0.28 ms** Tier-0 route (`~25 ms` e2e) · **6.7 ms** local ONNX embed (`0` embedding API calls) |
 | **Database Safety Risk** | Prompt injection can run `DROP`/`DELETE`, scan huge tables, or leak `auth.users` & PII | **6-Layer Read-Only MCP + PII Firewall** (`sqlglot` AST, schema lock, column-level PII blocking/masking, `EXPLAIN` cap, `read_only` role) |
 | **Silent Cache Drift** | Naive vector caches confuse *"US vs UK"* or keep serving bad answers | **Constraint Guard (`0%` opposite FP)** + **live watermarks** + **5% re-judge** + **feedback self-healing** (👎 auto-evicts cache, 👍 pins SQL) |
-| **Schema Lock-In** | Hardcoded prompts & table names per database | **1-Command Scaffolder (`python -m agent.scaffold`)** introspects any Postgres DB and emits a validated `semantic_layer.yaml` in seconds |
+| **Schema Lock-In** | Hardcoded prompts & table names per database | **1-Command Scaffolder (`python -m agent.scaffold`)** introspects any Postgres DB (via O(1) `pg_stats`, partitions & MVs) and emits a validated `semantic_layer.yaml` in seconds |
+| **Million-Row DB Scans** | Full `COUNT(*)` watermarks, unindexed `Seq Scan`s, wide-schema prompt bloat & O(N) stats loads | **Full-Stack DB Read Engine**: O(1) `pg_stat_user_tables` watermarks, composite/covering/BRIN indexes, declarative `CONCURRENTLY` MV rollups with fallback, plan-tree `EXPLAIN` self-correction, top-K schema pruning & SQL-pushed `/stats` |
 
 > **Try it interactively:** Open the **[Interactive Architecture Simulator & Company ROI Calculator](https://maheshpatil31.github.io/sql-analyst-gateway/)** to trace live questions through all 3 tiers and model your team's monthly LLM savings.
 

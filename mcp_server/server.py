@@ -5,9 +5,11 @@ import atexit
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time
+from collections import OrderedDict
 from typing import Any
 
 import psycopg
@@ -27,15 +29,71 @@ DB_URL = os.environ.get(
 )
 MAX_ROWS = int(os.environ.get("MAX_ROWS", "200"))
 MAX_QUERY_COST = float(os.environ.get("MAX_QUERY_COST", "10000"))
+MAX_SEQ_SCAN_ROWS = int(os.environ.get("MAX_SEQ_SCAN_ROWS", "500000"))
 TIMEOUT_MS = int(os.environ.get("STATEMENT_TIMEOUT_MS", "5000"))
 TTL = float(os.environ.get("QUERY_CACHE_TTL_S", "60"))
+QUERY_CACHE_MAX_ENTRIES = int(os.environ.get("QUERY_CACHE_MAX_ENTRIES", "512"))
 RESOURCE_TTL = float(os.environ.get("RESOURCE_CACHE_TTL_S", "8"))
 POOL_MIN_SIZE = int(os.environ.get("MCP_POOL_MIN_SIZE", "1"))
 POOL_MAX_SIZE = int(os.environ.get("MCP_POOL_MAX_SIZE", "4"))
+ANALYST_WORK_MEM = os.environ.get("ANALYST_WORK_MEM", "").strip()
+ANALYST_IDLE_IN_TX_TIMEOUT_MS = int(os.environ.get("ANALYST_IDLE_IN_TX_TIMEOUT_MS", "10000"))
+ANALYST_APPLICATION_NAME = os.environ.get("ANALYST_APPLICATION_NAME", "sql-analyst-mcp").strip()
 SCHEMA = os.environ.get("ANALYST_SCHEMA", "").strip()
 
-_cache: dict[str, tuple[float, str]] = {}
+_WORK_MEM_RE = re.compile(r"^[0-9]+(kB|MB|GB)$")
+_APP_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,63}$")
+
+
+class BoundedTTLCache:
+    """Thread-safe LRU + TTL cache to prevent unbounded memory growth under heavy traffic."""
+
+    def __init__(self, max_entries: int = 512):
+        self.max_entries = max(1, int(max_entries))
+        self._data: OrderedDict[str, tuple[float, str]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: str, ttl: float | None = None) -> tuple[float, str] | None:
+        with self._lock:
+            entry = self._data.get(key)
+            if entry is None:
+                return None
+            ts, val = entry
+            if ttl is not None and (time.monotonic() - ts) >= ttl:
+                self._data.pop(key, None)
+                return None
+            self._data.move_to_end(key)
+            return ts, val
+
+    def set(self, key: str, value: str, *, now: float | None = None) -> None:
+        ts = time.monotonic() if now is None else now
+        with self._lock:
+            if key in self._data:
+                self._data.move_to_end(key)
+            self._data[key] = (ts, value)
+            while len(self._data) > self.max_entries:
+                self._data.popitem(last=False)
+
+    def __setitem__(self, key: str, item: tuple[float, str]) -> None:
+        ts, val = item
+        self.set(key, val, now=ts)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._data.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._data)
+
+    def __contains__(self, key: object) -> bool:
+        with self._lock:
+            return key in self._data
+
+
+_cache = BoundedTTLCache(max_entries=QUERY_CACHE_MAX_ENTRIES)
 _resource_cache: dict[str, tuple[float, str]] = {}
+_table_meta_cache: dict[str, dict[str, dict[str, Any]]] = {}
 _pool_lock = threading.Lock()
 _pool: ConnectionPool | None = None
 
@@ -102,9 +160,10 @@ def format_watermark_row(row: tuple[Any, ...], labels: tuple[str, ...] = ()) -> 
 
 
 def clear_caches() -> None:
-    """Clear in-memory query and resource TTL caches."""
+    """Clear in-memory query, metadata, and resource TTL caches."""
     _cache.clear()
     _resource_cache.clear()
+    _table_meta_cache.clear()
 
 
 def _active_pii(layer: SemanticLayer | None = None) -> PIISpec:
@@ -284,11 +343,200 @@ def extract_plan_cost(explain_rows: list) -> float | None:
         return None
 
 
+def _format_approx_rows(rows: int) -> str:
+    if rows >= 1_000_000:
+        return f"~{rows / 1_000_000:.1f}M rows"
+    if rows >= 1_000:
+        return f"~{rows / 1_000:.1f}K rows"
+    return f"~{rows} rows"
+
+
+def _walk_plan_nodes(node: dict[str, Any]):
+    """Yield every node in a Postgres EXPLAIN (FORMAT JSON) plan tree."""
+    yield node
+    for child in node.get("Plans") or ():
+        if isinstance(child, dict):
+            yield from _walk_plan_nodes(child)
+
+
+def _extract_predicate_columns(tree: exp.Expression) -> set[str]:
+    """Return lowercase column names referenced inside WHERE or JOIN ON predicates."""
+    cols: set[str] = set()
+    for where in tree.find_all(exp.Where):
+        for col in where.find_all(exp.Column):
+            if col.name:
+                cols.add(col.name.strip().lower())
+    for join in tree.find_all(exp.Join):
+        on_clause = join.args.get("on")
+        if on_clause is not None:
+            for col in on_clause.find_all(exp.Column):
+                if col.name:
+                    cols.add(col.name.strip().lower())
+    return cols
+
+
+def _build_rewrite_hint(
+    tables: list[str],
+    *,
+    layer: SemanticLayer | None = None,
+    table_metadata: dict[str, dict[str, Any]] | None = None,
+) -> str:
+    """Compose actionable rewrite hints (indexes, partition keys, rollups) for Tier-2 retry."""
+    sem = _active_layer(layer)
+    meta = table_metadata if table_metadata is not None else _table_meta_cache.get(
+        get_allowed_schema(sem), {}
+    )
+    hints: list[str] = []
+    seen_rollups: list[str] = []
+
+    for tbl in tables:
+        low = tbl.lower()
+        tinfo = meta.get(low) or {}
+        part_key = str(tinfo.get("part_key") or "").strip()
+        if part_key:
+            hints.append(f"filter on partition key {part_key} of '{low}'")
+        idx_cols = str(tinfo.get("index_cols") or "").strip()
+        if idx_cols:
+            hints.append(f"filter on indexed column(s) [{idx_cols}] of '{low}'")
+        if sem is not None:
+            guard = sem.table_guards.get(low)
+            if guard and guard.required_filter_columns:
+                req = ", ".join(guard.required_filter_columns)
+                hints.append(f"include a WHERE filter on [{req}] for '{low}'")
+            for rollup in sem.rollups_for_table(low):
+                qname = f"{sem.schema}.{rollup.view}"
+                if qname not in seen_rollups:
+                    seen_rollups.append(qname)
+
+    if seen_rollups:
+        hints.append(f"query pre-aggregated rollup(s): {', '.join(seen_rollups)}")
+    if not hints:
+        return "Tip: Add a selective WHERE filter on an indexed column, reduce join scope, or aggregate in SQL."
+    return "Tip: " + "; or ".join(hints) + "."
+
+
+def check_required_table_filters(
+    sql: str,
+    *,
+    layer: SemanticLayer | None = None,
+    table_metadata: dict[str, dict[str, Any]] | None = None,
+) -> str | None:
+    """Return an actionable error message if a query omits required filter columns on guarded tables."""
+    sem = _active_layer(layer)
+    if sem is None or not sem.table_guards:
+        return None
+    try:
+        tree = sqlglot.parse_one(sql, read="postgres")
+    except sqlglot.errors.ParseError:
+        return None
+
+    ref_tables, _ = _extract_tables_and_aliases(tree)
+    rollup_views = {r.view.lower() for r in sem.rollups.values()}
+    # If query exclusively uses rollup views, bypass base-table guards.
+    if ref_tables and ref_tables <= rollup_views:
+        return None
+
+    pred_cols = _extract_predicate_columns(tree)
+    for tbl in sorted(ref_tables):
+        guard = sem.table_guards.get(tbl)
+        if not guard or not guard.required_filter_columns:
+            continue
+        if not any(req in pred_cols for req in guard.required_filter_columns):
+            req_str = ", ".join(guard.required_filter_columns)
+            hint = _build_rewrite_hint([tbl], layer=sem, table_metadata=table_metadata)
+            return (
+                f"Query on large table '{tbl}' requires a WHERE filter on one of "
+                f"[{req_str}]. {hint}"
+            )
+    return None
+
+
+def analyze_explain_plan(
+    explain_rows: list,
+    *,
+    max_cost: float | None = None,
+    max_seq_scan_rows: int | None = None,
+    layer: SemanticLayer | None = None,
+    table_metadata: dict[str, dict[str, Any]] | None = None,
+) -> str | None:
+    """Inspect full Postgres EXPLAIN (FORMAT JSON) plan tree for cost and large Seq Scans.
+
+    Returns None when the plan is safe, or an actionable error message when blocked.
+    """
+    if not explain_rows or not explain_rows[0]:
+        return None
+    raw = explain_rows[0][0]
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+        root = data[0]["Plan"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return None
+
+    sem = _active_layer(layer)
+    cost_limit = MAX_QUERY_COST if max_cost is None else max_cost
+    seq_limit = MAX_SEQ_SCAN_ROWS if max_seq_scan_rows is None else max_seq_scan_rows
+    rollup_views = {r.view.lower() for r in sem.rollups.values()} if sem else set()
+
+    total_cost = float(root.get("Total Cost", 0.0) or 0.0)
+    seq_scans: list[tuple[str, int]] = []
+    worst_seq_tables: list[str] = []
+
+    for node in _walk_plan_nodes(root):
+        if node.get("Node Type") == "Seq Scan":
+            rel = str(node.get("Relation Name") or "").strip().lower()
+            plan_rows = int(float(node.get("Plan Rows", 0) or 0))
+            if rel:
+                seq_scans.append((rel, plan_rows))
+                if rel in rollup_views:
+                    continue
+                eff_limit = seq_limit
+                if sem is not None and rel in sem.table_guards:
+                    tbl_override = sem.table_guards[rel].max_seq_scan_rows
+                    if tbl_override is not None:
+                        eff_limit = tbl_override
+                if eff_limit > 0 and plan_rows > eff_limit:
+                    worst_seq_tables.append(rel)
+
+    if worst_seq_tables:
+        rel_name, row_est = max(
+            ((r, n) for r, n in seq_scans if r in worst_seq_tables), key=lambda x: x[1]
+        )
+        hint = _build_rewrite_hint(
+            list(dict.fromkeys(worst_seq_tables)), layer=sem, table_metadata=table_metadata
+        )
+        return (
+            f"Query blocked: full Seq Scan on '{rel_name}' estimated at "
+            f"{row_est:,} rows (limit {seq_limit:,}). {hint}"
+        )
+
+    if cost_limit > 0 and total_cost > cost_limit:
+        scanned_tables = list(dict.fromkeys(r for r, _ in seq_scans if r not in rollup_views))
+        bottleneck = ""
+        if seq_scans:
+            top_rel, top_rows = max(seq_scans, key=lambda x: x[1])
+            bottleneck = f" (bottleneck: Seq Scan on '{top_rel}' {_format_approx_rows(top_rows)})"
+        hint = _build_rewrite_hint(scanned_tables, layer=sem, table_metadata=table_metadata)
+        return (
+            f"Estimated query cost {total_cost:.1f} exceeds limit {cost_limit:.1f}"
+            f"{bottleneck}. {hint}"
+        )
+
+    return None
+
+
 def _configure_connection(conn: psycopg.Connection) -> None:
-    """Configure each pooled analyst connection as read-only with statement_timeout."""
+    """Configure each pooled analyst connection as read-only with safe analytical timeouts."""
     conn.read_only = True
     with conn.cursor() as cur:
         cur.execute(f"SET statement_timeout = {int(TIMEOUT_MS)}")
+        if ANALYST_IDLE_IN_TX_TIMEOUT_MS > 0:
+            cur.execute(
+                f"SET idle_in_transaction_session_timeout = {int(ANALYST_IDLE_IN_TX_TIMEOUT_MS)}"
+            )
+        if ANALYST_WORK_MEM and _WORK_MEM_RE.match(ANALYST_WORK_MEM):
+            cur.execute(f"SET work_mem = '{ANALYST_WORK_MEM}'")
+        if ANALYST_APPLICATION_NAME and _APP_NAME_RE.match(ANALYST_APPLICATION_NAME):
+            cur.execute(f"SET application_name = '{ANALYST_APPLICATION_NAME}'")
     conn.commit()
 
 
@@ -352,13 +600,13 @@ def _fetch(query: str, params=None, limit: int = MAX_ROWS):
     for attempt in range(2):
         try:
             with pool.connection() as conn, conn.cursor() as cur:
-                if MAX_QUERY_COST > 0 and query.startswith("SELECT * FROM ("):
+                if (MAX_QUERY_COST > 0 or MAX_SEQ_SCAN_ROWS > 0) and query.startswith(
+                    "SELECT * FROM ("
+                ):
                     cur.execute(f"EXPLAIN (FORMAT JSON) {query}", params)
-                    cost = extract_plan_cost(cur.fetchall())
-                    if cost is not None and cost > MAX_QUERY_COST:
-                        raise UnsafeQuery(
-                            f"Estimated query cost {cost:.1f} exceeds limit {MAX_QUERY_COST:.1f}."
-                        )
+                    violation = analyze_explain_plan(cur.fetchall())
+                    if violation is not None:
+                        raise UnsafeQuery(violation)
                 cur.execute(query, params)
                 cols = [d.name for d in cur.description] if cur.description else []
                 rows = cur.fetchmany(limit)
@@ -372,30 +620,59 @@ def _fetch(query: str, params=None, limit: int = MAX_ROWS):
 
 
 def list_tables() -> str:
-    """List tables in the configured read-only schema with their descriptions."""
+    """List tables, partitioned tables, views, and materialized views with approx row counts."""
     schema = get_allowed_schema()
+    kind_map = {
+        "r": "table",
+        "p": "partitioned_table",
+        "m": "materialized_view",
+        "v": "view",
+    }
     try:
         _cols, rows = _fetch(
-            """SELECT c.relname, coalesce(obj_description(c.oid), '')
+            """SELECT c.relname,
+                      coalesce(obj_description(c.oid), ''),
+                      c.relkind::text,
+                      GREATEST(COALESCE(c.reltuples, 0)::bigint, 0)
                FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-               WHERE n.nspname = %s AND c.relkind = 'r' ORDER BY 1""",
+               WHERE n.nspname = %s
+                 AND c.relkind IN ('r', 'p', 'm', 'v')
+                 AND NOT c.relispartition
+               ORDER BY 1""",
             (schema,),
         )
     except psycopg.Error as e:
         return f"ERROR: {str(e).splitlines()[0]}"
-    return json.dumps([{"table": r[0], "description": r[1]} for r in rows])
+    out = []
+    for r in rows:
+        item: dict[str, Any] = {"table": r[0], "description": r[1]}
+        if len(r) >= 4:
+            item["kind"] = kind_map.get(str(r[2]), "table")
+            item["approx_rows"] = int(r[3] or 0)
+        out.append(item)
+    return json.dumps(out)
 
 
 def describe_table(table: str) -> str:
-    """Describe columns (name, type, nullable) of a table in the configured schema."""
+    """Describe columns (name, type, nullable) of a table, view, or materialized view."""
     schema = get_allowed_schema()
     pii = _active_pii()
     blocked = pii.blocked_for(table)
     masked = pii.masked_for(table)
     try:
         _cols, rows = _fetch(
-            """SELECT column_name, data_type, is_nullable FROM information_schema.columns
-               WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position""",
+            """SELECT a.attname::text AS column_name,
+                      format_type(a.atttypid, a.atttypmod) AS data_type,
+                      CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END AS is_nullable
+               FROM pg_attribute a
+               JOIN pg_class c ON c.oid = a.attrelid
+               JOIN pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = %s
+                 AND c.relname = %s
+                 AND c.relkind IN ('r', 'p', 'm', 'v')
+                 AND a.attnum > 0
+                 AND NOT a.attisdropped
+               ORDER BY a.attnum""",
             (schema, table),
         )
     except psycopg.Error as e:
@@ -421,8 +698,11 @@ def run_query(sql: str) -> str:
         clean = validate(sql)
     except UnsafeQuery as e:
         return f"ERROR: {e}"
-    hit = _cache.get(clean)
-    if hit and time.monotonic() - hit[0] < TTL:
+    filter_err = check_required_table_filters(clean)
+    if filter_err is not None:
+        return f"ERROR: {filter_err}"
+    hit = _cache.get(clean, ttl=TTL)
+    if hit is not None:
         return hit[1]
     try:
         cols, rows = _fetch(f"SELECT * FROM ({clean}) AS _q LIMIT {MAX_ROWS}")
@@ -441,13 +721,14 @@ def run_query(sql: str) -> str:
     if masked_cols:
         payload["pii_masked_columns"] = masked_cols
     out = json.dumps(payload, default=str)
-    _cache[clean] = (time.monotonic(), out)
+    _cache.set(clean, out)
     return out
 
 
 def schema_resource() -> str:
-    """Full schema: every table with its columns (short TTL cached, blocked PII hidden)."""
-    cache_key = f"schema://main:{get_allowed_schema()}"
+    """Scale-aware schema: tables, MVs, columns, row counts, indexes, and partition keys."""
+    schema_name = get_allowed_schema()
+    cache_key = f"schema://main:{schema_name}"
     now = time.monotonic()
     hit = _resource_cache.get(cache_key)
     if hit and now - hit[0] < RESOURCE_TTL:
@@ -455,21 +736,109 @@ def schema_resource() -> str:
     pii = _active_pii()
     try:
         _cols, rows = _fetch(
-            """SELECT table_name, column_name, data_type FROM information_schema.columns
-               WHERE table_schema = %s ORDER BY table_name, ordinal_position""",
-            (get_allowed_schema(),),
+            """WITH rels AS (
+                   SELECT c.oid,
+                          c.relname::text AS relname,
+                          c.relkind::text AS relkind,
+                          GREATEST(COALESCE(c.reltuples, 0)::bigint, 0) AS approx_rows,
+                          COALESCE(pg_get_partkeydef(c.oid), '') AS part_key,
+                          COALESCE(
+                              (SELECT string_agg(DISTINCT ia.attname, ', ' ORDER BY ia.attname)
+                               FROM pg_index ix
+                               JOIN pg_attribute ia
+                                 ON ia.attrelid = c.oid
+                                AND ia.attnum = ANY(ix.indkey)
+                                AND ia.attnum > 0
+                               WHERE ix.indrelid = c.oid
+                                 AND ix.indisvalid),
+                              ''
+                          ) AS index_cols
+                   FROM pg_class c
+                   JOIN pg_namespace n ON n.oid = c.relnamespace
+                   WHERE n.nspname = %s
+                     AND c.relkind IN ('r', 'p', 'm', 'v')
+                     AND NOT c.relispartition
+               ),
+               std_cols AS (
+                   SELECT table_name::text AS table_name,
+                          column_name::text AS column_name,
+                          data_type::text AS data_type,
+                          ordinal_position::int AS ordinal_position
+                   FROM information_schema.columns
+                   WHERE table_schema = %s
+               ),
+               mv_cols AS (
+                   SELECT r.relname AS table_name,
+                          a.attname::text AS column_name,
+                          format_type(a.atttypid, a.atttypmod) AS data_type,
+                          a.attnum::int AS ordinal_position
+                   FROM rels r
+                   JOIN pg_attribute a ON a.attrelid = r.oid
+                   WHERE r.relkind = 'm'
+                     AND a.attnum > 0
+                     AND NOT a.attisdropped
+               ),
+               all_cols AS (
+                   SELECT * FROM std_cols
+                   UNION ALL
+                   SELECT * FROM mv_cols
+               )
+               SELECT ac.table_name,
+                      ac.column_name,
+                      ac.data_type,
+                      r.relkind,
+                      r.approx_rows,
+                      r.part_key,
+                      r.index_cols
+               FROM all_cols ac
+               JOIN rels r ON r.relname = ac.table_name
+               ORDER BY ac.table_name, ac.ordinal_position""",
+            (schema_name, schema_name),
             limit=10_000,
         )
     except psycopg.Error as e:
         return f"ERROR: {str(e).splitlines()[0]}"
-    schema: dict[str, list[str]] = {}
-    for t, c, d in rows:
-        t_str, c_str = str(t), str(c)
+
+    schema_cols: dict[str, list[str]] = {}
+    meta_by_table: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        t_str, c_str, d_str = str(row[0]), str(row[1]), str(row[2])
+        if len(row) >= 7 and t_str.lower() not in meta_by_table:
+            meta_by_table[t_str.lower()] = {
+                "relkind": str(row[3] or "r"),
+                "approx_rows": int(row[4] or 0),
+                "part_key": str(row[5] or ""),
+                "index_cols": str(row[6] or ""),
+            }
         if c_str.lower() in pii.blocked_for(t_str):
             continue
         suffix = " [masked]" if c_str.lower() in pii.masked_for(t_str) else ""
-        schema.setdefault(t_str, []).append(f"{c_str} {d}{suffix}")
-    out = "\n".join(f"{t}({', '.join(c)})" for t, c in schema.items())
+        schema_cols.setdefault(t_str, []).append(f"{c_str} {d_str}{suffix}")
+
+    if meta_by_table:
+        _table_meta_cache[schema_name] = meta_by_table
+
+    lines: list[str] = []
+    for t_name, col_list in schema_cols.items():
+        meta = meta_by_table.get(t_name.lower())
+        if meta:
+            tags: list[str] = []
+            if meta["relkind"] == "m":
+                tags.append("materialized_view")
+            elif meta["relkind"] == "p":
+                tags.append("partitioned")
+            elif meta["relkind"] == "v":
+                tags.append("view")
+            tags.append(_format_approx_rows(meta["approx_rows"]))
+            if meta["part_key"]:
+                tags.append(f"part: {meta['part_key']}")
+            if meta["index_cols"]:
+                tags.append(f"idx: {meta['index_cols']}")
+            lines.append(f"{t_name} [{' | '.join(tags)}]({', '.join(col_list)})")
+        else:
+            lines.append(f"{t_name}({', '.join(col_list)})")
+
+    out = "\n".join(lines)
     _resource_cache[cache_key] = (now, out)
     return out
 

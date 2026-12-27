@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from contextlib import asynccontextmanager
@@ -21,11 +22,14 @@ from mcp.client.streamable_http import streamable_http_client
 from agent.charts import infer_chart_spec
 from agent.router import format_direct_answer, route_question
 from agent.semantic_layer import SemanticLayer, load_semantic_layer
+from gateway.cache import cosine_similarity, hash_embed
 from gateway.pricing import estimate_cost
 
 load_dotenv()
 
 MAX_STEPS = 8
+MAX_PROMPT_TABLES = int(os.environ.get("MAX_PROMPT_TABLES", "20"))
+_TABLE_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\b")
 
 SYSTEM = (
     "You are a careful data analyst. Use the tools to inspect the schema (list_tables, "
@@ -51,6 +55,104 @@ def _resolve_mcp_url(mcp_server_url: str | None = None) -> str:
     if mcp_server_url is not None:
         return mcp_server_url.strip()
     return os.environ.get("MCP_SERVER_URL", "").strip()
+
+
+def prune_schema_for_question(
+    question: str,
+    schema_text: str,
+    *,
+    layer: SemanticLayer | None = None,
+    max_tables: int | None = None,
+) -> str:
+    """Prune wide schemas (> max_tables) to the top-K relevant tables + 1-hop FK neighbors."""
+    if not schema_text:
+        return schema_text
+    limit = MAX_PROMPT_TABLES if max_tables is None else max(1, int(max_tables))
+    raw_lines = [ln for ln in schema_text.splitlines() if ln.strip()]
+    if len(raw_lines) <= limit:
+        return schema_text
+
+    entries: list[tuple[str, str]] = []
+    for ln in raw_lines:
+        m = _TABLE_LINE_RE.match(ln.strip())
+        tname = m.group(1).lower() if m else ""
+        entries.append((tname, ln))
+
+    sem = layer
+    if sem is None:
+        try:
+            sem = load_semantic_layer()
+        except Exception:  # noqa: BLE001 - safe fallback if YAML unavailable
+            sem = None
+
+    q_tokens = set(re.findall(r"[a-z0-9]+", (question or "").lower()))
+    q_vec = hash_embed(question or "", dim=256)
+
+    synonym_by_table: dict[str, set[str]] = {}
+    if sem is not None:
+        for ent in sem.entities.values():
+            synonym_by_table[ent.table.lower()] = set(ent.all_synonyms) | {ent.name.lower()}
+
+    scored: list[tuple[float, str]] = []
+    for tname, ln in entries:
+        line_tokens = set(re.findall(r"[a-z0-9]+", ln.lower())) | synonym_by_table.get(
+            tname, set()
+        )
+        overlap = len(q_tokens & line_tokens)
+        sim = cosine_similarity(q_vec, hash_embed(f"{tname} {ln}", dim=256))
+        # Slight boost for exact table-name or entity-synonym matches
+        name_boost = 2.0 if (tname and (tname in q_tokens or (synonym_by_table.get(tname, set()) & q_tokens))) else 0.0
+        scored.append((name_boost + overlap * 0.6 + sim, tname))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    seed_budget = max(1, limit - 4)
+    selected: set[str] = {tname for _, tname in scored[:seed_budget] if tname}
+
+    # Expand 1-hop FK neighbors and matching materialized view rollups
+    if sem is not None and len(selected) < limit:
+        table_to_entity = {e.table.lower(): ename for ename, e in sem.entities.items()}
+        entity_to_table = {ename: e.table.lower() for ename, e in sem.entities.items()}
+        neighbors: list[str] = []
+        for edge in sem.joins:
+            lt = entity_to_table.get(edge.left, edge.left.lower())
+            rt = entity_to_table.get(edge.right, edge.right.lower())
+            if lt in selected and rt not in selected:
+                neighbors.append(rt)
+            elif rt in selected and lt not in selected:
+                neighbors.append(lt)
+        for tbl in list(selected):
+            for rollup in sem.rollups_for_table(tbl):
+                if rollup.view.lower() not in selected:
+                    neighbors.append(rollup.view.lower())
+        _ = table_to_entity
+        for nb in neighbors:
+            if len(selected) >= limit:
+                break
+            selected.add(nb)
+
+    # Fill any remaining slots with next highest-scoring tables
+    for _, tname in scored[seed_budget:]:
+        if len(selected) >= limit:
+            break
+        if tname:
+            selected.add(tname)
+
+    kept_lines: list[str] = []
+    omitted_names: list[str] = []
+    for tname, ln in entries:
+        if tname in selected:
+            kept_lines.append(ln)
+        elif tname:
+            omitted_names.append(tname)
+
+    if omitted_names:
+        preview = ", ".join(omitted_names[:20])
+        more = f" (+{len(omitted_names) - 20} more)" if len(omitted_names) > 20 else ""
+        kept_lines.append(
+            f"# Omitted {len(omitted_names)} lower-relevance tables "
+            f"(call describe_table if needed): {preview}{more}"
+        )
+    return "\n".join(kept_lines)
 
 
 def _build_tier2_system_prompt(schema_text: str, layer: SemanticLayer | None = None) -> str:
@@ -356,6 +458,7 @@ async def ask(
     tenant_id: str | None = None,
     use_question_cache: bool | None = None,
     use_direct_router: bool | None = None,
+    use_rollups: bool | None = None,
     http_client: httpx.AsyncClient | None = None,
     mcp_server_url: str | None = None,
     mcp_session: ClientSession | None = None,
@@ -374,6 +477,18 @@ async def ask(
         extra_headers
         and str(extra_headers.get("X-Cache-Bypass", "")).strip().lower() in ("1", "true", "yes")
     )
+    rollup_bypass_hdr = bool(
+        extra_headers
+        and str(extra_headers.get("X-Rollup-Bypass", "")).strip().lower() in ("1", "true", "yes")
+    )
+    default_rollups = os.environ.get("USE_ROLLUPS", "true").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    rollups_enabled = (default_rollups if use_rollups is None else bool(use_rollups)) and (
+        not rollup_bypass_hdr
+    )
     prior_turns = list(history or [])
     use_history = bool(prior_turns) and is_followup_question(question)
 
@@ -384,14 +499,28 @@ async def ask(
         mcp_headers=mcp_headers,
     ) as session:
         # Tier 0: deterministic token/intent router -> live MCP run_query (0 LLM calls,
-        # skips schema://main and schema://watermark reads for sub-second speed)
+        # prefers pre-aggregated MV rollups with automatic fallback to indexed base tables)
         if direct_enabled and not bypass and not use_history:
             t_route = time.perf_counter()
             decision = route_question(question)
             route_ms = (time.perf_counter() - t_route) * 1000.0
             if decision is not None:
-                res = await session.call_tool("run_query", {"sql": decision.sql})
-                raw_text = "".join(getattr(b, "text", "") for b in res.content)
+                executed_sql = decision.sql
+                used_rollup: str | None = None
+                raw_text = ""
+
+                if rollups_enabled and decision.rollup_sql:
+                    res = await session.call_tool("run_query", {"sql": decision.rollup_sql})
+                    candidate_text = "".join(getattr(b, "text", "") for b in res.content)
+                    if candidate_text and not candidate_text.startswith("ERROR:"):
+                        raw_text = candidate_text
+                        executed_sql = decision.rollup_sql
+                        used_rollup = decision.rollup_name
+
+                if not raw_text:
+                    res = await session.call_tool("run_query", {"sql": decision.sql})
+                    raw_text = "".join(getattr(b, "text", "") for b in res.content)
+
                 if raw_text and not raw_text.startswith("ERROR:"):
                     latency_ms = (time.perf_counter() - t0) * 1000.0
                     direct_headers = {"X-Tenant-Id": resolved_tenant}
@@ -410,8 +539,10 @@ async def ask(
                             http_client=http_client,
                         )
                     return {
-                        "answer": format_direct_answer(decision, raw_text),
-                        "sqls": [decision.sql],
+                        "answer": format_direct_answer(
+                            decision, raw_text, executed_sql=executed_sql
+                        ),
+                        "sqls": [executed_sql],
                         "data": _parse_query_data(raw_text),
                         "trajectory": ["direct_db", "run_query"],
                         "steps": 0,
@@ -421,6 +552,7 @@ async def ask(
                         "cache_statuses": ["direct"],
                         "route": "direct_db",
                         "intent": decision.intent,
+                        "used_rollup": used_rollup,
                         "question_cache_hit": False,
                         "used_history": False,
                         "tenant_id": resolved_tenant,
@@ -483,7 +615,8 @@ async def ask(
             }
             for t in listed.tools
         ]
-        sys_prompt = _build_tier2_system_prompt(schema_text)
+        pruned_schema = prune_schema_for_question(question, schema_text)
+        sys_prompt = _build_tier2_system_prompt(pruned_schema)
         trajectory: list[str] = ["schema_resource"] if schema_text else []
 
         messages: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]

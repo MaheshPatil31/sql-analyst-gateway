@@ -9,6 +9,7 @@ llm_notes:
   - "Revenue is computed as SUM(order_items.quantity * order_items.unit_price)."
 
 watermark:
+  mode: fast
   count_tables:
     - customers
     - products
@@ -324,3 +325,37 @@ pii:
     "*":
       ip_address: last4
       mobile: last4
+
+rollups:
+  mv_daily_sales_summary:
+    view: mv_daily_sales_summary
+    base_tables: [orders, order_items, customers, products]
+    grain: [order_date, status, country, category]
+    description: "Pre-aggregated daily revenue, quantity, and order counts by status, country, and category."
+    intents:
+      total_revenue: "SELECT SUM(revenue) AS total_revenue FROM {schema}.mv_daily_sales_summary WHERE status = {status}"
+      total_items_quantity: "SELECT SUM(total_quantity) AS total_quantity FROM {schema}.mv_daily_sales_summary"
+      revenue_by_category: "SELECT category, SUM(revenue) AS revenue FROM {schema}.mv_daily_sales_summary WHERE status = {status} GROUP BY category ORDER BY revenue DESC"
+      revenue_by_country: "SELECT country, SUM(revenue) AS revenue FROM {schema}.mv_daily_sales_summary WHERE status = {status} GROUP BY country ORDER BY revenue DESC"
+
+  mv_customer_revenue:
+    view: mv_customer_revenue
+    base_tables: [customers, orders, order_items]
+    grain: [customer_id, status]
+    description: "Pre-aggregated customer spend and order counts by status for top-N buyer rankings."
+    intents:
+      top_customers_by_revenue: "SELECT customer_id AS id, customer_name AS name, revenue FROM {schema}.mv_customer_revenue WHERE status = {status}{country_and} ORDER BY revenue DESC, customer_id ASC LIMIT {limit}"
+
+  mv_product_sales:
+    view: mv_product_sales
+    base_tables: [products, orders, order_items]
+    grain: [product_id, status]
+    description: "Pre-aggregated product revenue and quantity sold by status for top-N product rankings."
+    intents:
+      top_products_by_sales: "SELECT product_id AS id, product_name AS name, {metric_col} AS {metric_alias} FROM {schema}.mv_product_sales WHERE status = {status}{category_and} ORDER BY {metric_alias} DESC, product_id ASC LIMIT {limit}"
+
+table_guards:
+  orders:
+    recommended_rollups: [mv_daily_sales_summary, mv_customer_revenue]
+  order_items:
+    recommended_rollups: [mv_daily_sales_summary, mv_product_sales]

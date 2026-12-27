@@ -481,6 +481,21 @@ class PostgresStore:
             await cur.fetchone()
         return True
 
+    async def replica_lag_seconds(self) -> float | None:
+        """Return replication lag in seconds when connected to a read replica, else None."""
+        pool = self._require_pool()
+        try:
+            async with pool.connection() as conn, conn.cursor() as cur:
+                await cur.execute(
+                    """SELECT CASE WHEN pg_is_in_recovery()
+                                   THEN EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()))
+                                   ELSE NULL END"""
+                )
+                row = await cur.fetchone()
+            return float(row[0]) if row and row[0] is not None else None
+        except Exception:  # noqa: BLE001 - best-effort health metric
+            return None
+
     async def get_exact(self, key: str) -> dict[str, Any] | None:
         pool = self._require_pool()
         async with pool.connection() as conn, conn.cursor() as cur:
@@ -745,31 +760,59 @@ class PostgresStore:
             )
 
     async def get_stats(self) -> dict[str, Any]:
+        """Compute gateway telemetry via SQL pushdown (O(1) memory even with millions of calls)."""
         pool = self._require_pool()
         async with pool.connection() as conn, conn.cursor() as cur:
             await cur.execute(
-                "SELECT model, tokens_in, tokens_out, latency_ms, cost_usd, cache_status FROM calls"
+                """SELECT COUNT(*) AS total_calls,
+                          COUNT(*) FILTER (WHERE cache_status = 'miss') AS miss_count,
+                          COUNT(*) FILTER (WHERE cache_status = 'exact') AS exact_count,
+                          COUNT(*) FILTER (WHERE cache_status = 'semantic') AS semantic_count,
+                          COUNT(*) FILTER (WHERE cache_status = 'direct') AS direct_count,
+                          COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd,
+                          COALESCE(
+                              percentile_cont(0.50) WITHIN GROUP (ORDER BY latency_ms), 0.0
+                          ) AS p50_ms,
+                          COALESCE(
+                              percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms), 0.0
+                          ) AS p95_ms
+                   FROM calls"""
             )
-            call_rows = await cur.fetchall()
+            agg = await cur.fetchone()
+            await cur.execute(
+                """SELECT model,
+                          COALESCE(SUM(tokens_in), 0),
+                          COALESCE(SUM(tokens_out), 0)
+                   FROM calls
+                   WHERE cache_status IN ('exact', 'semantic')
+                   GROUP BY model"""
+            )
+            saved_rows = await cur.fetchall()
             await cur.execute("SELECT COUNT(*), AVG(score) FROM judgments")
             j_count, j_avg = await cur.fetchone()
 
-        by_status: dict[str, int] = {"miss": 0, "exact": 0, "semantic": 0}
-        direct_count = 0
-        latencies: list[float] = []
-        total_cost = 0.0
-        dollars_saved = 0.0
-        for model, t_in, t_out, lat, cost, status in call_rows:
-            if status == "direct":
-                direct_count += 1
-            by_status[status] = by_status.get(status, 0) + 1
-            latencies.append(float(lat))
-            total_cost += float(cost)
-            if status in ("exact", "semantic"):
-                dollars_saved += estimate_cost(model, int(t_in), int(t_out))
+        total = int(agg[0] or 0) if agg else 0
+        miss_count = int(agg[1] or 0) if agg else 0
+        exact_count = int(agg[2] or 0) if agg else 0
+        semantic_count = int(agg[3] or 0) if agg else 0
+        direct_count = int(agg[4] or 0) if agg else 0
+        total_cost = float(agg[5] or 0.0) if agg else 0.0
+        p50_ms = float(agg[6] or 0.0) if agg else 0.0
+        p95_ms = float(agg[7] or 0.0) if agg else 0.0
 
-        total = len(call_rows)
-        hits = by_status.get("exact", 0) + by_status.get("semantic", 0)
+        by_status: dict[str, int] = {
+            "miss": miss_count,
+            "exact": exact_count,
+            "semantic": semantic_count,
+        }
+        if direct_count > 0:
+            by_status["direct"] = direct_count
+
+        dollars_saved = sum(
+            estimate_cost(str(model), int(t_in), int(t_out))
+            for model, t_in, t_out in saved_rows
+        )
+        hits = exact_count + semantic_count
         return {
             "total_calls": total,
             "by_status": by_status,
@@ -777,8 +820,8 @@ class PostgresStore:
             "hit_rate": (hits / total) if total else 0.0,
             "total_cost_usd": round(total_cost, 6),
             "dollars_saved_usd": round(dollars_saved, 6),
-            "p50_latency_ms": round(_percentile(latencies, 0.50), 2),
-            "p95_latency_ms": round(_percentile(latencies, 0.95), 2),
+            "p50_latency_ms": round(p50_ms, 2),
+            "p95_latency_ms": round(p95_ms, 2),
             "judgment_count": int(j_count or 0),
             "avg_judgment_score": round(float(j_avg), 4) if j_avg is not None else None,
         }

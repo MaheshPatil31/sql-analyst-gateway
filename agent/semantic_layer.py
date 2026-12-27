@@ -114,6 +114,24 @@ class PIISpec:
 
 
 @dataclass(frozen=True)
+class RollupSpec:
+    name: str
+    view: str
+    base_tables: tuple[str, ...] = ()
+    grain: tuple[str, ...] = ()
+    description: str = ""
+    intent_templates: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class TableGuardSpec:
+    table: str
+    required_filter_columns: tuple[str, ...] = ()
+    recommended_rollups: tuple[str, ...] = ()
+    max_seq_scan_rows: int | None = None
+
+
+@dataclass(frozen=True)
 class SemanticLayer:
     schema: str
     llm_notes: tuple[str, ...]
@@ -130,6 +148,9 @@ class SemanticLayer:
     complex_phrases: tuple[str, ...]
     entity_id_words: tuple[str, ...]
     pii: PIISpec = field(default_factory=PIISpec)
+    watermark_mode: str = "fast"
+    rollups: dict[str, RollupSpec] = field(default_factory=dict)
+    table_guards: dict[str, TableGuardSpec] = field(default_factory=dict)
 
     def qualified_table(self, entity_name: str, *, include_alias: bool = True) -> str:
         ent = self.entities[entity_name]
@@ -179,12 +200,27 @@ class SemanticLayer:
         return " ".join(parts)
 
     def build_watermark_sql(self) -> tuple[str, tuple[str, ...]]:
-        """Build a safe single-row watermark SQL statement and labels from YAML config."""
+        """Build a safe single-row watermark SQL statement and labels from YAML config.
+
+        In default ``fast`` mode, table row/write counters are read in O(1) time from
+        ``pg_stat_user_tables`` (zero table pages scanned) instead of full-table ``COUNT(*)``.
+        Set ``watermark.mode: exact`` in semantic_layer.yaml to opt into exact ``COUNT(*)``.
+        """
         exprs: list[str] = []
         labels: list[str] = []
+        use_exact = self.watermark_mode.strip().lower() == "exact"
         for tbl in self.watermark_count_tables:
             safe_tbl = _validate_ident(tbl, "table")
-            exprs.append(f"(SELECT COUNT(*) FROM {self.schema}.{safe_tbl})")
+            if use_exact:
+                exprs.append(f"(SELECT COUNT(*) FROM {self.schema}.{safe_tbl})")
+            else:
+                exprs.append(
+                    "(SELECT COALESCE("
+                    "(SELECT s.n_live_tup::text || ':' || s.n_tup_ins::text || ':' "
+                    "|| s.n_tup_upd::text || ':' || s.n_tup_del::text "
+                    "FROM pg_stat_user_tables s "
+                    f"WHERE s.relid = to_regclass('{self.schema}.{safe_tbl}')), '0'))"
+                )
             labels.append(safe_tbl)
         for item in self.watermark_max_columns:
             safe_tbl = _validate_ident(item["table"], "table")
@@ -201,6 +237,32 @@ class SemanticLayer:
             return "SELECT 1", ("ok",)
         return "SELECT " + ", ".join(exprs), tuple(labels)
 
+    def rollup_for_intent(self, intent: str) -> tuple[RollupSpec, str] | None:
+        """Return (RollupSpec, template_sql) if a declarative rollup handles this intent."""
+        for spec in self.rollups.values():
+            tpl = spec.intent_templates.get(intent)
+            if tpl:
+                return spec, tpl
+        return None
+
+    def rollups_for_table(self, table: str) -> list[RollupSpec]:
+        """Return configured rollup views that pre-aggregate the given base table."""
+        low = table.strip().lower()
+        out: list[RollupSpec] = []
+        seen: set[str] = set()
+        guard = self.table_guards.get(low)
+        if guard:
+            for rname in guard.recommended_rollups:
+                spec = self.rollups.get(rname)
+                if spec and spec.name not in seen:
+                    seen.add(spec.name)
+                    out.append(spec)
+        for spec in self.rollups.values():
+            if low in spec.base_tables and spec.name not in seen:
+                seen.add(spec.name)
+                out.append(spec)
+        return out
+
     def build_llm_system_prompt(self, schema_text: str) -> str:
         """Build the Tier-2 schema-aware system prompt for this semantic layer."""
         notes = " ".join(self.llm_notes).strip()
@@ -212,12 +274,28 @@ class SemanticLayer:
             if pii_blocked
             else ""
         )
+        rollup_line = ""
+        if self.rollups:
+            rollup_names = ", ".join(
+                f"{self.schema}.{r.view} ({', '.join(r.grain)})" if r.grain else f"{self.schema}.{r.view}"
+                for r in self.rollups.values()
+            )
+            rollup_line = (
+                f"Pre-aggregated materialized views available for fast full-history aggregations: "
+                f"{rollup_names}. Prefer them over scanning huge raw fact tables when their grain "
+                "matches the question. "
+            )
+        scale_line = (
+            "For large tables, always aggregate in SQL, filter on indexed or partitioned columns, "
+            "and if run_query returns an EXPLAIN guardrail error, follow its hint to rewrite the "
+            "query rather than retrying the same full scan. "
+        )
         return (
             f"You are a careful data analyst working on the Postgres `{self.schema}` schema.\n"
             "Here is the exact schema (do NOT waste steps calling list_tables or "
             "describe_table unless you need clarification):\n"
             f"{schema_text}\n"
-            f"{notes_line}{pii_line}"
+            f"{notes_line}{rollup_line}{scale_line}{pii_line}"
             "Call run_query directly with a single Postgres SELECT, then answer concisely "
             "using only query results and include the final SQL."
         )
@@ -233,6 +311,9 @@ def parse_semantic_layer(data: dict[str, Any]) -> SemanticLayer:
     llm_notes = tuple(str(n).strip() for n in (data.get("llm_notes") or []) if str(n).strip())
 
     wm = data.get("watermark") or {}
+    wm_mode = str(wm.get("mode") or "fast").strip().lower()
+    if wm_mode not in ("fast", "exact"):
+        raise ValueError(f"Invalid watermark.mode {wm_mode!r}; expected 'fast' or 'exact'.")
     wm_tables = tuple(
         _validate_ident(str(t).strip(), "table") for t in (wm.get("count_tables") or [])
     )
@@ -341,6 +422,52 @@ def parse_semantic_layer(data: dict[str, Any]) -> SemanticLayer:
                 parsed_map[_validate_ident(str(c).strip(), "column").lower()] = strat_norm
         masked_cols[key_norm] = parsed_map
 
+    rollups: dict[str, RollupSpec] = {}
+    for r_name, raw_r in (data.get("rollups") or {}).items():
+        r_key = _validate_ident(str(r_name).strip(), "rollup")
+        view_name = _validate_ident(str(raw_r.get("view") or r_key).strip(), "view")
+        base_tables = tuple(
+            _validate_ident(str(t).strip(), "table").lower()
+            for t in (raw_r.get("base_tables") or [])
+        )
+        grain = tuple(
+            _validate_ident(str(g).strip(), "column").lower()
+            for g in (raw_r.get("grain") or [])
+        )
+        intents = {
+            str(k).strip(): str(v).strip()
+            for k, v in (raw_r.get("intents") or {}).items()
+            if str(k).strip() and str(v).strip()
+        }
+        rollups[r_key] = RollupSpec(
+            name=r_key,
+            view=view_name,
+            base_tables=base_tables,
+            grain=grain,
+            description=str(raw_r.get("description") or "").strip(),
+            intent_templates=intents,
+        )
+
+    table_guards: dict[str, TableGuardSpec] = {}
+    for t_name, raw_g in (data.get("table_guards") or {}).items():
+        safe_tbl = _validate_ident(str(t_name).strip(), "table").lower()
+        req_cols = tuple(
+            _validate_ident(str(c).strip(), "column").lower()
+            for c in (raw_g.get("required_filter_columns") or [])
+        )
+        rec_rollups = tuple(
+            _validate_ident(str(r).strip(), "rollup")
+            for r in (raw_g.get("recommended_rollups") or [])
+        )
+        raw_max_rows = raw_g.get("max_seq_scan_rows")
+        max_scan = int(raw_max_rows) if raw_max_rows is not None else None
+        table_guards[safe_tbl] = TableGuardSpec(
+            table=safe_tbl,
+            required_filter_columns=req_cols,
+            recommended_rollups=rec_rollups,
+            max_seq_scan_rows=max_scan,
+        )
+
     return SemanticLayer(
         schema=schema,
         llm_notes=llm_notes,
@@ -359,6 +486,9 @@ def parse_semantic_layer(data: dict[str, Any]) -> SemanticLayer:
         complex_phrases=tuple(str(p).lower() for p in (guards.get("complex_phrases") or [])),
         entity_id_words=tuple(str(w).lower() for w in (guards.get("entity_id_words") or [])),
         pii=PIISpec(blocked_columns=blocked_cols, masked_columns=masked_cols),
+        watermark_mode=wm_mode,
+        rollups=rollups,
+        table_guards=table_guards,
     )
 
 
