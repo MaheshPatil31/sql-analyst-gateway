@@ -266,6 +266,7 @@ CREATE TABLE IF NOT EXISTS judgments (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_judgments_created_at ON judgments (created_at);
+CREATE INDEX IF NOT EXISTS idx_judgments_call_id ON judgments (call_id);
 
 CREATE TABLE IF NOT EXISTS eval_runs (
   id bigserial PRIMARY KEY,
