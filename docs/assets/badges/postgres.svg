@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="195" height="22" role="img" aria-label="PostgreSQL: pgvector HNSW">
+  <title>PostgreSQL: pgvector HNSW</title>
+  <clipPath id="r"><rect width="195" height="22" rx="4" fill="#fff"/></clipPath>
+  <g clip-path="url(#r)">
+    <rect width="87" height="22" fill="#1E293B"/>
+    <rect x="87" width="108" height="22" fill="#3B82F6"/>
+  </g>
+  <rect x="0.5" y="0.5" width="194" height="21" rx="4" fill="none" stroke="rgba(248,250,252,0.14)"/>
+  <g fill="#F8FAFC" text-anchor="middle" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" font-weight="700" letter-spacing="0.15">
+    <text x="43.5" y="14.3" fill="#E2E8F0">PostgreSQL</text>
+    <text x="141.0" y="14.3" fill="#FFFFFF">pgvector HNSW</text>
+  </g>
+</svg>

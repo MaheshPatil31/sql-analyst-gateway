@@ -3,20 +3,20 @@
 </p>
 
 <p align="center">
-  <a href="https://sql-analyst-gateway.streamlit.app/"><img src="https://img.shields.io/badge/Live_Dashboard-Try_Ask_AI_Now-10B981?style=for-the-badge&logo=streamlit&logoColor=white" alt="Live Dashboard on Streamlit Cloud" /></a>
-  <a href="https://maheshpatil31.github.io/sql-analyst-gateway/"><img src="https://img.shields.io/badge/Interactive_Simulator_%26_ROI_Calculator-Live_Demo-8B5CF6?style=for-the-badge" alt="Interactive Simulator & ROI Calculator" /></a>
-  <a href="https://maheshpatil31.github.io/sql-analyst-gateway/evolution.html"><img src="https://img.shields.io/badge/Agent_Evolution_%26_Future_Scope-Interactive_Log-F59E0B?style=for-the-badge" alt="Agent Evolution & Future Scope" /></a>
-  <a href="https://www.figma.com/board/RRsmyjosPW33Hdb41gt6W6"><img src="https://img.shields.io/badge/FigJam_Architecture_Board-Open_in_Figma-06B6D4?style=for-the-badge" alt="FigJam Architecture Board" /></a>
-  <a href="docs/architecture.md"><img src="https://img.shields.io/badge/Architecture-Deep_Dive-334155?style=for-the-badge" alt="Architecture Deep Dive" /></a>
-  <a href="docs/deploy.md"><img src="https://img.shields.io/badge/Deploy-Render_%7C_Railway_%7C_Cloud_Run-334155?style=for-the-badge" alt="Deployment Guide" /></a>
+  <a href="https://sql-analyst-gateway.streamlit.app/"><img src="docs/assets/badges/live-dashboard.svg" alt="Live Dashboard on Streamlit Cloud" /></a>
+  <a href="https://maheshpatil31.github.io/sql-analyst-gateway/"><img src="docs/assets/badges/interactive-simulator.svg" alt="Interactive Simulator & ROI Calculator" /></a>
+  <a href="https://maheshpatil31.github.io/sql-analyst-gateway/evolution.html"><img src="docs/assets/badges/agent-evolution.svg" alt="Agent Evolution & Future Scope" /></a>
+  <a href="https://www.figma.com/board/RRsmyjosPW33Hdb41gt6W6"><img src="docs/assets/badges/figjam-board.svg" alt="FigJam Architecture Board" /></a>
+  <a href="docs/architecture.md"><img src="docs/assets/badges/architecture.svg" alt="Architecture Deep Dive" /></a>
+  <a href="docs/deploy.md"><img src="docs/assets/badges/deploy.svg" alt="Deployment Guide" /></a>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Python-3.12+-3776AB?logo=python&logoColor=white" alt="Python 3.12+" />
-  <img src="https://img.shields.io/badge/FastAPI-Gateway-009688?logo=fastapi&logoColor=white" alt="FastAPI" />
-  <img src="https://img.shields.io/badge/PostgreSQL-pgvector_HNSW-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL + pgvector" />
-  <img src="https://img.shields.io/badge/MCP-Streamable_HTTP-10B981" alt="MCP Streamable HTTP" />
-  <img src="https://img.shields.io/badge/Tests-116%2F116_Passing-10B981" alt="116/116 Tests Passing" />
+  <img src="docs/assets/badges/python.svg" alt="Python 3.12+" />
+  <img src="docs/assets/badges/fastapi.svg" alt="FastAPI" />
+  <img src="docs/assets/badges/postgres.svg" alt="PostgreSQL + pgvector" />
+  <img src="docs/assets/badges/mcp.svg" alt="MCP Streamable HTTP" />
+  <img src="docs/assets/badges/tests.svg" alt="116/116 Tests Passing" />
 </p>
 
 ---

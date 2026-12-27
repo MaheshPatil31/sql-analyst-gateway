@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="132" height="22" role="img" aria-label="FastAPI: Gateway">
+  <title>FastAPI: Gateway</title>
+  <clipPath id="r"><rect width="132" height="22" rx="4" fill="#fff"/></clipPath>
+  <g clip-path="url(#r)">
+    <rect width="66" height="22" fill="#1E293B"/>
+    <rect x="66" width="66" height="22" fill="#0D9488"/>
+  </g>
+  <rect x="0.5" y="0.5" width="131" height="21" rx="4" fill="none" stroke="rgba(248,250,252,0.14)"/>
+  <g fill="#F8FAFC" text-anchor="middle" font-family="Inter,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" font-weight="700" letter-spacing="0.15">
+    <text x="33.0" y="14.3" fill="#E2E8F0">FastAPI</text>
+    <text x="99.0" y="14.3" fill="#FFFFFF">Gateway</text>
+  </g>
+</svg>
