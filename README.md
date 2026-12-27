@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/FastAPI-Gateway-009688?logo=fastapi&logoColor=white" alt="FastAPI" />
   <img src="https://img.shields.io/badge/PostgreSQL-pgvector_HNSW-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL + pgvector" />
   <img src="https://img.shields.io/badge/MCP-Streamable_HTTP-10B981" alt="MCP Streamable HTTP" />
-  <img src="https://img.shields.io/badge/Tests-80%2F80_Passing-10B981" alt="80/80 Tests Passing" />
+  <img src="https://img.shields.io/badge/Tests-105%2F105_Passing-10B981" alt="105/105 Tests Passing" />
 </p>
 
 ---
@@ -27,9 +27,9 @@ Every company sits on valuable PostgreSQL data, yet non-technical teams (founder
 | :--- | :--- | :--- |
 | **LLM Cost at Scale** | Sends full schema + multi-step reasoning to an LLM on **100%** of queries | **3-Tier Cascade** resolves ~80% of recurring queries at **$0 LLM cost** (`57.7%` Tier-0 direct DB + Tier-1 local semantic cache) |
 | **Slow UX (3–5s waits)** | Every question waits on external embedding + multi-turn LLM roundtrips | **0.28 ms** Tier-0 route (`~25 ms` e2e) · **6.7 ms** local ONNX embed (`0` embedding API calls) |
-| **Database Safety Risk** | Prompt injection can run `DROP`/`DELETE`, scan huge tables, or leak `auth.users` | **6-Layer Read-Only MCP Firewall** (`sqlglot` AST, schema lock, `EXPLAIN` cost cap, `read_only` Postgres role, 5s timeout) |
-| **Silent Cache Drift** | Naive vector caches confuse *"US vs UK"* or serve yesterday's revenue | **Constraint-Aware Guard (`0%` opposite FP)** + **live DB watermarks** + **5% sampled re-judge** + Slack/Discord drift alerts |
-| **Schema Lock-In** | Hardcoded prompts & table names per database | **Swap 1 file (`semantic_layer.yaml`)** to plug into any company's Postgres database with **zero Python edits** |
+| **Database Safety Risk** | Prompt injection can run `DROP`/`DELETE`, scan huge tables, or leak `auth.users` & PII | **6-Layer Read-Only MCP + PII Firewall** (`sqlglot` AST, schema lock, column-level PII blocking/masking, `EXPLAIN` cap, `read_only` role) |
+| **Silent Cache Drift** | Naive vector caches confuse *"US vs UK"* or keep serving bad answers | **Constraint Guard (`0%` opposite FP)** + **live watermarks** + **5% re-judge** + **feedback self-healing** (👎 auto-evicts cache, 👍 pins SQL) |
+| **Schema Lock-In** | Hardcoded prompts & table names per database | **1-Command Scaffolder (`python -m agent.scaffold`)** introspects any Postgres DB and emits a validated `semantic_layer.yaml` in seconds |
 
 > **Try it interactively:** Open the **[Interactive Architecture Simulator & Company ROI Calculator](https://maheshpatil31.github.io/sql-analyst-gateway/)** to trace live questions through all 3 tiers and model your team's monthly LLM savings.
 
@@ -53,11 +53,11 @@ All numbers below are measured directly against this codebase (`pytest evals -v`
 
 | Metric | Verified Result | Source |
 | :--- | :--- | :--- |
-| Automated Test & Lint Suite | **80 / 80 passed**, `0` ruff errors | `evals/test_*.py` |
+| Automated Test & Lint Suite | **105 / 105 passed**, `0` ruff errors | `evals/test_*.py` |
 | Tier-0 Direct DB Coverage (`gold.json`) | **15 / 26 (57.7%)** analytical queries at **0.28 ms** p50 (`0` LLM calls) | `agent/router.py` |
 | Local ONNX Embedding Speed (`384-dim`) | **6.69 ms** p50 / **7.39 ms** p95 (`0` external embedding API calls) | `gateway/cache.py` |
 | Semantic Precision (Paraphrase vs Opposites) | **100% (5/5)** paraphrase recall · **0% (0/10)** near-miss opposite false positives | `evals/test_semantic_precision.py` |
-| SQL Security & Schema Isolation | **15 / 15 (100%)** SQLi, DDL/DML, writable CTE & cross-schema probes blocked | `evals/test_guardrails.py` |
+| SQL & Column-Level PII Security | **23 / 23 (100%)** SQLi, DDL/DML, cross-schema & PII column/star probes blocked + row masking | `evals/test_guardrails.py`, `test_pii_firewall.py` |
 
 ---
 
@@ -124,11 +124,11 @@ sequenceDiagram
 | `gateway/main.py` | FastAPI gateway (`/ask`, `/v1/*`, `/stats`, `/feedback`, `/healthz`), Bearer auth, per-tenant RPM, mounted `/mcp`, background pruner |
 | `gateway/cache.py` | Local ONNX `fastembed` (`BAAI/bge-small-en-v1.5`), pgvector HNSW (384d & 1536d), constraint-aware semantic guard |
 | `gateway/judge.py`, `alerts.py`, `pricing.py` | 5% sampled LLM re-judge, Slack/Discord/JSON drift webhooks, per-model token cost estimator |
-| `agent/agent.py`, `router.py`, `semantic_layer.py` | 3-tier NL-to-SQL pipeline, deterministic YAML intent router, Streamable HTTP / stdio MCP client |
-| `mcp_server/server.py` | Persistent `psycopg_pool` read-only MCP server (`sqlglot` AST firewall, schema lock, `EXPLAIN` cost cap, 8s TTL cache) |
-| `dashboard/app.py` | Streamlit + Plotly Ask AI playground, cache hit rate, latency p50/p95, cost savings & judge drift UI |
+| `agent/agent.py`, `router.py`, `semantic_layer.py`, `scaffold.py`, `charts.py` | 3-tier NL-to-SQL pipeline, multi-turn follow-ups, 1-command Postgres→YAML scaffolder & auto-chart inference |
+| `mcp_server/server.py` | Persistent `psycopg_pool` read-only MCP server (`sqlglot` AST + column PII firewall/masker, schema lock, `EXPLAIN` cap, 8s TTL cache) |
+| `dashboard/app.py` | Streamlit + Plotly multi-turn Ask AI playground with auto-charts, CSV export, cache savings, latency & self-healing feedback |
 | `db/init.sql` | Sample `shop` schema + seed data, read-only `analyst` role, RLS-hardened telemetry tables & partial HNSW indexes |
-| `evals/` | 32-question gold eval suite (`gold.json`, `run_eval.py`) + 80 automated pytest guardrail/precision/ops tests |
+| `evals/` | 32-question gold eval suite (`gold.json`, `run_eval.py`) + 105 automated pytest guardrail, PII, scaffolder & flywheel tests |
 | `docs/` | Interactive simulator (`index.html`), architecture deep-dive (`architecture.md`), deployment guide (`deploy.md`), vector SVGs (`assets/`) |
 
 ---
@@ -174,7 +174,11 @@ sequenceDiagram
 
 ---
 
-## Production Deployment & Swapping Your Database
+## Production Deployment & Onboarding Any Postgres Database
 
 - **One-click HTTPS deployment** for **Render**, **Railway**, **Google Cloud Run**, and **Streamlit Community Cloud** (with pre-baked ONNX weights in `Dockerfile` for instant cold starts): see **[docs/deploy.md](docs/deploy.md)**.
-- **Connect any Postgres schema with zero Python changes:** copy `semantic_layer.yaml`, set `SEMANTIC_LAYER_PATH=your_schema.yaml`, point `ANALYST_DATABASE_URL` at a read-only role, and restart.
+- **Auto-scaffold `semantic_layer.yaml` from any Postgres schema in 1 command** (introspects tables, FKs, metrics, dimensions & auto-detects PII columns):
+  ```bash
+  python -m agent.scaffold --schema billing --sample-values --out billing.yaml
+  ```
+  Then set `SEMANTIC_LAYER_PATH=billing.yaml`, point `ANALYST_DATABASE_URL` at a read-only role, and restart — zero Python edits required.

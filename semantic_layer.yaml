@@ -315,3 +315,12 @@ guardrails:
     - "under "
     - "no orders"
   entity_id_words: [product, customer]
+
+pii:
+  blocked_columns:
+    "*": [password, password_hash, ssn, secret_key, api_key, credit_card, card_number, cvv]
+    customers: [email, phone]
+  masked_columns:
+    "*":
+      ip_address: last4
+      mobile: last4

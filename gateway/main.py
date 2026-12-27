@@ -17,8 +17,10 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from agent.agent import ask as agent_ask
+from gateway.alerts import send_alert_async
 from gateway.cache import (
     PostgresStore,
+    SessionHistoryStore,
     SlidingWindowLimiter,
     embed_text,
     first_user_message,
@@ -114,6 +116,7 @@ def create_app(
     cfg = settings or GatewaySettings()
     backing_store = store or PostgresStore(cfg.admin_database_url)
     limiter = SlidingWindowLimiter(cfg.rate_limit_rpm, window_seconds=60.0)
+    session_store = SessionHistoryStore(max_turns=5, ttl_seconds=1800.0)
     owns_client = http_client is None
     client = http_client
     mcp_srv = create_mcp_server() if cfg.mount_mcp else None
@@ -148,6 +151,7 @@ def create_app(
                 await asyncio.sleep(cfg.cache_prune_interval_seconds)
                 try:
                     await backing_store.prune_expired()
+                    session_store.prune_expired()
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:  # noqa: BLE001 - background pruning must never crash gateway
@@ -573,6 +577,10 @@ def create_app(
         tenant_id = str(payload.get("tenant_id") or "default").strip() or "default"
         if (err := _check_rate_limit(tenant_id)) is not None:
             return err
+        session_id = str(payload.get("session_id") or "").strip()
+        if bool(payload.get("reset_session", False)) and session_id:
+            session_store.clear_session(tenant_id, session_id)
+        history = session_store.get_history(tenant_id, session_id) if session_id else []
         bypass_cache = bool(payload.get("bypass_cache", False))
         extra_headers = {"X-Cache-Bypass": "1"} if bypass_cache else None
         api_key = cfg.gateway_api_key or cfg.llm_api_key or "local-gateway"
@@ -592,6 +600,7 @@ def create_app(
                 mcp_server_url=mcp_url,
                 mcp_http_client=external_mcp_client,
                 log_direct_async=False,
+                history=history,
             )
         elif cfg.mount_mcp and internal_client is not None:
             result = await agent_ask(
@@ -607,6 +616,7 @@ def create_app(
                 mcp_server_url="http://gateway.local/mcp",
                 mcp_http_client=internal_client,
                 log_direct_async=False,
+                history=history,
             )
         else:
             self_base = f"{str(request.base_url).rstrip('/')}/v1"
@@ -618,6 +628,7 @@ def create_app(
                 api_key=api_key,
                 model=cfg.llm_model,
                 tenant_id=tenant_id,
+                history=history,
             )
         if result.get("route") == "direct_db" and (mcp_url or cfg.mount_mcp):
             background_tasks.add_task(
@@ -633,11 +644,34 @@ def create_app(
                 cache_lookup_ms=float(result.get("route_ms") or 0.0),
                 upstream_ms=0.0,
             )
+        if session_id:
+            sqls = result.get("sqls") or []
+            turn_count = session_store.append_turn(
+                tenant_id,
+                session_id,
+                question,
+                str(sqls[-1]) if sqls else "",
+                str(result.get("answer") or ""),
+            )
+            result["session_id"] = session_id
+            result["turn_count"] = turn_count
         result["tenant_id"] = tenant_id
         return result
 
+    @app.delete("/sessions/{session_id}")
+    async def delete_session(session_id: str, request: Request):
+        if (err := _check_auth(request)) is not None:
+            return err
+        tenant_id = (
+            request.headers.get("x-tenant-id")
+            or request.query_params.get("tenant_id")
+            or "default"
+        ).strip() or "default"
+        cleared = session_store.clear_session(tenant_id, session_id)
+        return {"session_id": session_id, "tenant_id": tenant_id, "cleared": cleared}
+
     @app.post("/feedback")
-    async def feedback_endpoint(request: Request):
+    async def feedback_endpoint(request: Request, background_tasks: BackgroundTasks):
         if (err := _check_auth(request)) is not None:
             return err
         payload = await request.json()
@@ -649,16 +683,76 @@ def create_app(
                 content={"error": {"message": "question and rating ('up'|'down') are required."}},
             )
         tenant_id = str(payload.get("tenant_id") or "default").strip() or "default"
+        sql = payload.get("sql")
+        answer = payload.get("answer")
+        comment = str(payload.get("comment") or "")
+        cache_status = str(payload.get("cache_status") or "")
         row_id = await backing_store.save_feedback(
             tenant_id=tenant_id,
             question=question,
-            sql=payload.get("sql"),
-            answer=payload.get("answer"),
+            sql=sql,
+            answer=answer,
             rating=rating,
-            comment=str(payload.get("comment") or ""),
-            cache_status=str(payload.get("cache_status") or ""),
+            comment=comment,
+            cache_status=cache_status,
         )
-        return {"id": row_id, "status": "saved"}
+
+        response_body: dict[str, Any] = {"id": row_id, "status": "saved", "cache_action": "none"}
+
+        if rating == "down":
+            evicted = await backing_store.evict_question_cache(
+                tenant_id=tenant_id, question=question, sql=str(sql) if sql else None
+            )
+            response_body["cache_action"] = "evicted"
+            response_body["evicted_count"] = evicted
+            if cfg.alert_webhook_url:
+                background_tasks.add_task(
+                    send_alert_async,
+                    cfg.alert_webhook_url,
+                    event="feedback_negative",
+                    title=f"Negative feedback received (tenant={tenant_id})",
+                    message=(
+                        f"User flagged answer for '{question[:120]}' as thumbs-down; "
+                        f"evicted {evicted} cached entry(s)."
+                    ),
+                    details={
+                        "tenant_id": tenant_id,
+                        "evicted_count": evicted,
+                        "comment": comment[:200] if comment else "(none)",
+                    },
+                    http_client=_get_client(),
+                )
+        elif rating == "up" and sql and answer:
+            raw_scope = str(payload.get("cache_scope") or f"{tenant_id}:{cfg.llm_model}:verified")
+            prefix = f"{tenant_id}:"
+            pin_scope = raw_scope if raw_scope.startswith(prefix) else f"{prefix}{raw_scope}"
+            semantic_scope = scoped_semantic_key(pin_scope, question)
+            embedding = await embed_text(
+                question,
+                mode=cfg.embed_mode,
+                model=cfg.embed_model,
+                base_url=cfg.resolved_upstream_base_url,
+                api_key=cfg.resolved_upstream_api_key,
+                dim=cfg.embed_dim,
+                client=_get_client(),
+                max_retries=cfg.upstream_max_retries,
+                retry_base_delay=cfg.upstream_retry_base_delay,
+            )
+            pin_key = hashlib.sha256(f"{semantic_scope}\n{question.lower()}".encode()).hexdigest()
+            pin_ttl = max(cfg.cache_ttl_seconds * 24, 86400)
+            await backing_store.put_question_cache(
+                pin_key,
+                semantic_scope,
+                question,
+                embedding,
+                str(sql),
+                str(answer),
+                ttl_seconds=pin_ttl,
+            )
+            response_body["cache_action"] = "pinned"
+            response_body["pinned_key"] = pin_key
+
+        return response_body
 
     if mcp_http_app is not None:
         app.mount("/", _MCPAuthASGI(mcp_http_app, cfg.gateway_api_key))

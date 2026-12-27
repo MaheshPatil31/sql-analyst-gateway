@@ -66,14 +66,14 @@
   <text x="628" y="246" fill="#34D399" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="28" font-weight="800">0.0%</text>
   <text x="712" y="244" fill="#6EE7B7" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12" font-weight="600">100% safe</text>
   <text x="628" y="270" fill="#E2E8F0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="600">False-Positive &amp; Injection Rate</text>
-  <text x="628" y="289" fill="#94A3B8" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11.5">0/10 near-miss hits · 15/15 attacks blocked</text>
+  <text x="628" y="289" fill="#94A3B8" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11.5">0/10 near-miss hits · SQLi + PII blocked</text>
 
   <!-- Card 4 -->
   <rect x="888" y="210" width="264" height="94" rx="12" fill="#111827" stroke="#64748B" stroke-width="1.2" stroke-opacity="0.8"/>
   <text x="908" y="246" fill="#F8FAFC" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="28" font-weight="800">1 YAML</text>
-  <text x="1024" y="244" fill="#CBD5E1" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12" font-weight="600">80/80 pass</text>
-  <text x="908" y="270" fill="#E2E8F0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="600">Plug Into Any Postgres DB</text>
-  <text x="908" y="289" fill="#94A3B8" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11.5">Swap semantic_layer.yaml · 0 code edits</text>
+  <text x="1018" y="244" fill="#CBD5E1" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12" font-weight="600">105/105 pass</text>
+  <text x="908" y="270" fill="#E2E8F0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="600">1-Cmd Scaffold Any Postgres DB</text>
+  <text x="908" y="289" fill="#94A3B8" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11.5">agent.scaffold → semantic_layer.yaml</text>
 
   <!-- Right Mini Visual: 3-Tier Cascade Pill Stack -->
   <g transform="translate(835, 36)">

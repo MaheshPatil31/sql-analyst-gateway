@@ -2,6 +2,7 @@
 
 import argparse
 import atexit
+import hashlib
 import json
 import os
 import sys
@@ -17,7 +18,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from psycopg_pool import ConnectionPool
 from sqlglot import exp
 
-from agent.semantic_layer import SemanticLayer, load_semantic_layer
+from agent.semantic_layer import PIISpec, SemanticLayer, load_semantic_layer
 
 load_dotenv()
 
@@ -106,9 +107,100 @@ def clear_caches() -> None:
     _resource_cache.clear()
 
 
-def validate(sql: str, *, allowed_schema: str | None = None) -> str:
+def _active_pii(layer: SemanticLayer | None = None) -> PIISpec:
+    sem = _active_layer(layer)
+    return sem.pii if sem is not None else PIISpec()
+
+
+def mask_pii_value(value: Any, strategy: str = "redact") -> Any:
+    """Mask a single cell value according to a declarative PII strategy."""
+    if value is None:
+        return None
+    text = str(value)
+    strat = (strategy or "redact").strip().lower()
+    if strat == "email":
+        if "@" in text:
+            local, domain = text.split("@", 1)
+            prefix = local[:1] if local else ""
+            return f"{prefix}***@{domain}"
+        return "***@***"
+    if strat == "last4":
+        digits_or_chars = text.strip()
+        if len(digits_or_chars) <= 4:
+            return "***"
+        return f"***{digits_or_chars[-4:]}"
+    if strat == "hash":
+        return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:10]
+    return "***REDACTED***"
+
+
+def sanitize_result_rows(
+    cols: list[str],
+    rows: list[Any],
+    *,
+    pii: PIISpec | None = None,
+    tables: set[str] | None = None,
+) -> tuple[list[list[Any]], list[str]]:
+    """Belt-and-suspenders post-execution PII sanitizer for blocked & masked columns."""
+    spec = pii if pii is not None else _active_pii()
+    blocked: set[str] = set(spec.blocked_for(None))
+    masked: dict[str, str] = dict(spec.masked_for(None))
+    for tbl in tables or ():
+        blocked.update(spec.blocked_for(tbl))
+        masked.update(spec.masked_for(tbl))
+
+    if not blocked and not masked:
+        return [list(r) for r in rows], []
+
+    col_actions: dict[int, tuple[str, str]] = {}
+    masked_col_names: list[str] = []
+    for idx, col_name in enumerate(cols):
+        low = col_name.lower()
+        if low in blocked:
+            col_actions[idx] = ("block", "redact")
+            masked_col_names.append(col_name)
+        elif low in masked:
+            col_actions[idx] = ("mask", masked[low])
+            masked_col_names.append(col_name)
+
+    if not col_actions:
+        return [list(r) for r in rows], []
+
+    sanitized: list[list[Any]] = []
+    for row in rows:
+        out_row = list(row)
+        for idx, (mode, strategy) in col_actions.items():
+            if idx < len(out_row):
+                out_row[idx] = "[BLOCKED]" if mode == "block" else mask_pii_value(
+                    out_row[idx], strategy
+                )
+        sanitized.append(out_row)
+    return sanitized, masked_col_names
+
+
+def _extract_tables_and_aliases(tree: exp.Expression) -> tuple[set[str], dict[str, str]]:
+    """Return (referenced_table_names, alias_to_table_name) in lowercase."""
+    tables: set[str] = set()
+    alias_map: dict[str, str] = {}
+    for tbl in tree.find_all(exp.Table):
+        tname = (tbl.name or "").strip().lower()
+        if not tname:
+            continue
+        tables.add(tname)
+        alias_map[tname] = tname
+        if tbl.alias:
+            alias_map[tbl.alias.strip().lower()] = tname
+    return tables, alias_map
+
+
+def validate(
+    sql: str,
+    *,
+    allowed_schema: str | None = None,
+    layer: SemanticLayer | None = None,
+) -> str:
     """Return a normalized single SELECT/WITH/UNION statement or raise UnsafeQuery."""
-    schema = (allowed_schema or get_allowed_schema()).lower()
+    schema = (allowed_schema or get_allowed_schema(layer)).lower()
     raw = sql.strip().rstrip(";").strip()
     if not raw:
         raise UnsafeQuery("Empty query.")
@@ -128,6 +220,55 @@ def validate(sql: str, *, allowed_schema: str | None = None) -> str:
             raise UnsafeQuery(
                 f"Only the '{schema}' schema is allowed (disallowed schema '{tbl.db}')."
             )
+
+    pii = _active_pii(layer)
+    ref_tables, alias_map = _extract_tables_and_aliases(tree)
+
+    # Layer 2b: Column-level PII AST firewall (explicit column refs)
+    if pii.blocked_columns:
+        global_blocked = pii.blocked_for(None)
+        for col in tree.find_all(exp.Column):
+            col_name = (col.name or "").strip().lower()
+            if not col_name:
+                continue
+            qual = (col.table or "").strip().lower()
+            if qual:
+                target_tbl = alias_map.get(qual, qual)
+                if col_name in pii.blocked_for(target_tbl):
+                    raise UnsafeQuery(
+                        f"Column '{target_tbl}.{col_name}' is blocked by PII policy."
+                    )
+            else:
+                if col_name in global_blocked:
+                    raise UnsafeQuery(f"Column '{col_name}' is blocked by PII policy.")
+                for tbl in ref_tables:
+                    if col_name in pii.blocked_for(tbl):
+                        raise UnsafeQuery(
+                            f"Column '{tbl}.{col_name}' is blocked by PII policy."
+                        )
+
+        # Reject SELECT * / SELECT alias.* when targeting any table with table-specific PII blocks
+        for star in tree.find_all(exp.Star):
+            parent = star.parent
+            if isinstance(parent, exp.AggFunc):
+                continue
+            # Qualified table.* appears as exp.Column(this=exp.Star(), table=alias)
+            if isinstance(parent, exp.Column) and parent.table:
+                qual = parent.table.strip().lower()
+                target_tbl = alias_map.get(qual, qual)
+                if pii.table_specific_blocked(target_tbl):
+                    raise UnsafeQuery(
+                        f"SELECT * is blocked on table '{target_tbl}' because it contains "
+                        "restricted PII columns. Select explicit non-PII columns instead."
+                    )
+            else:
+                for tbl in sorted(ref_tables):
+                    if pii.table_specific_blocked(tbl):
+                        raise UnsafeQuery(
+                            f"SELECT * is blocked on table '{tbl}' because it contains "
+                            "restricted PII columns. Select explicit non-PII columns instead."
+                        )
+
     return tree.sql(dialect="postgres", comments=False)
 
 
@@ -248,6 +389,9 @@ def list_tables() -> str:
 def describe_table(table: str) -> str:
     """Describe columns (name, type, nullable) of a table in the configured schema."""
     schema = get_allowed_schema()
+    pii = _active_pii()
+    blocked = pii.blocked_for(table)
+    masked = pii.masked_for(table)
     try:
         _cols, rows = _fetch(
             """SELECT column_name, data_type, is_nullable FROM information_schema.columns
@@ -258,7 +402,16 @@ def describe_table(table: str) -> str:
         return f"ERROR: {str(e).splitlines()[0]}"
     if not rows:
         return f"Unknown table '{table}'. Call list_tables first."
-    return json.dumps([{"column": r[0], "type": r[1], "nullable": r[2]} for r in rows])
+    out = []
+    for r in rows:
+        col_name = str(r[0])
+        if col_name.lower() in blocked:
+            continue
+        item: dict[str, Any] = {"column": col_name, "type": r[1], "nullable": r[2]}
+        if col_name.lower() in masked:
+            item["masked"] = True
+        out.append(item)
+    return json.dumps(out)
 
 
 def run_query(sql: str) -> str:
@@ -277,26 +430,29 @@ def run_query(sql: str) -> str:
         return f"ERROR: {e}"
     except psycopg.Error as e:
         return f"ERROR: {str(e).splitlines()[0]}"
-    out = json.dumps(
-        {
-            "columns": cols,
-            "rows": rows,
-            "row_count": len(rows),
-            "truncated": len(rows) >= MAX_ROWS,
-        },
-        default=str,
-    )
+    ref_tables, _ = _extract_tables_and_aliases(sqlglot.parse_one(clean, read="postgres"))
+    safe_rows, masked_cols = sanitize_result_rows(cols, rows, tables=ref_tables)
+    payload: dict[str, Any] = {
+        "columns": cols,
+        "rows": safe_rows,
+        "row_count": len(safe_rows),
+        "truncated": len(safe_rows) >= MAX_ROWS,
+    }
+    if masked_cols:
+        payload["pii_masked_columns"] = masked_cols
+    out = json.dumps(payload, default=str)
     _cache[clean] = (time.monotonic(), out)
     return out
 
 
 def schema_resource() -> str:
-    """Full schema: every table with its columns (short TTL cached)."""
+    """Full schema: every table with its columns (short TTL cached, blocked PII hidden)."""
     cache_key = f"schema://main:{get_allowed_schema()}"
     now = time.monotonic()
     hit = _resource_cache.get(cache_key)
     if hit and now - hit[0] < RESOURCE_TTL:
         return hit[1]
+    pii = _active_pii()
     try:
         _cols, rows = _fetch(
             """SELECT table_name, column_name, data_type FROM information_schema.columns
@@ -308,7 +464,11 @@ def schema_resource() -> str:
         return f"ERROR: {str(e).splitlines()[0]}"
     schema: dict[str, list[str]] = {}
     for t, c, d in rows:
-        schema.setdefault(t, []).append(f"{c} {d}")
+        t_str, c_str = str(t), str(c)
+        if c_str.lower() in pii.blocked_for(t_str):
+            continue
+        suffix = " [masked]" if c_str.lower() in pii.masked_for(t_str) else ""
+        schema.setdefault(t_str, []).append(f"{c_str} {d}{suffix}")
     out = "\n".join(f"{t}({', '.join(c)})" for t, c in schema.items())
     _resource_cache[cache_key] = (now, out)
     return out

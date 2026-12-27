@@ -18,6 +18,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
+from agent.charts import infer_chart_spec
 from agent.router import format_direct_answer, route_question
 from agent.semantic_layer import SemanticLayer, load_semantic_layer
 from gateway.pricing import estimate_cost
@@ -287,6 +288,64 @@ async def open_mcp_session(
         yield session
 
 
+_FOLLOWUP_STARTS = (
+    "now ",
+    "also ",
+    "and ",
+    "filter ",
+    "only ",
+    "exclude ",
+    "break ",
+    "group ",
+    "sort ",
+    "order ",
+    "what about",
+    "how about",
+    "same ",
+    "instead",
+    "compare ",
+    "limit ",
+    "show only",
+)
+_FOLLOWUP_REFS = (
+    " that ",
+    " those ",
+    " them",
+    " it ",
+    " previous",
+    " above",
+    " same ",
+    " instead",
+)
+
+
+def is_followup_question(question: str) -> bool:
+    """Return True if the phrasing references prior multi-turn conversation context."""
+    low = " ".join((question or "").strip().lower().split())
+    if not low:
+        return False
+    if any(low.startswith(prefix) for prefix in _FOLLOWUP_STARTS):
+        return True
+    padded = f" {low} "
+    return any(ref in padded for ref in _FOLLOWUP_REFS)
+
+
+def _parse_query_data(raw_text: str) -> dict[str, Any] | None:
+    """Parse structured JSON rows/columns (plus chart recommendation) from MCP output."""
+    if not raw_text or raw_text.startswith("ERROR:"):
+        return None
+    try:
+        parsed = json.loads(raw_text)
+    except ValueError:
+        return None
+    if isinstance(parsed, dict) and "columns" in parsed and "rows" in parsed:
+        spec = infer_chart_spec(parsed["columns"], parsed["rows"])
+        if spec is not None:
+            parsed["chart_spec"] = spec
+        return parsed
+    return None
+
+
 async def ask(
     question: str,
     extra_headers: dict[str, str] | None = None,
@@ -303,6 +362,7 @@ async def ask(
     mcp_http_client: httpx.AsyncClient | None = None,
     mcp_headers: dict[str, str] | None = None,
     log_direct_async: bool = True,
+    history: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Run the 3-tier analyst pipeline: Tier-0 Direct DB -> Tier-1 Cache -> Tier-2 Fast LLM."""
     t0 = time.perf_counter()
@@ -314,6 +374,8 @@ async def ask(
         extra_headers
         and str(extra_headers.get("X-Cache-Bypass", "")).strip().lower() in ("1", "true", "yes")
     )
+    prior_turns = list(history or [])
+    use_history = bool(prior_turns) and is_followup_question(question)
 
     async with open_mcp_session(
         mcp_server_url=mcp_server_url,
@@ -323,7 +385,7 @@ async def ask(
     ) as session:
         # Tier 0: deterministic token/intent router -> live MCP run_query (0 LLM calls,
         # skips schema://main and schema://watermark reads for sub-second speed)
-        if direct_enabled and not bypass:
+        if direct_enabled and not bypass and not use_history:
             t_route = time.perf_counter()
             decision = route_question(question)
             route_ms = (time.perf_counter() - t_route) * 1000.0
@@ -350,6 +412,7 @@ async def ask(
                     return {
                         "answer": format_direct_answer(decision, raw_text),
                         "sqls": [decision.sql],
+                        "data": _parse_query_data(raw_text),
                         "trajectory": ["direct_db", "run_query"],
                         "steps": 0,
                         "cost_usd": 0.0,
@@ -359,6 +422,7 @@ async def ask(
                         "route": "direct_db",
                         "intent": decision.intent,
                         "question_cache_hit": False,
+                        "used_history": False,
                         "tenant_id": resolved_tenant,
                     }
 
@@ -374,7 +438,7 @@ async def ask(
             headers.update(extra_headers)
 
         # Tier 1: full-question semantic cache -> live MCP run_query (0 LLM calls)
-        if q_cache_enabled and not bypass:
+        if q_cache_enabled and not bypass and not use_history:
             hit = await _lookup_question_cache(
                 resolved_base,
                 resolved_key,
@@ -392,13 +456,16 @@ async def ask(
                     return {
                         "answer": str(hit["answer"]),
                         "sqls": [cached_sql],
+                        "data": _parse_query_data(text),
                         "trajectory": ["query_cache_hit", "run_query"],
                         "steps": 0,
                         "cost_usd": 0.0,
                         "latency_ms": (time.perf_counter() - t0) * 1000.0,
                         "cache_statuses": ["question_semantic"],
                         "route": "question_cache",
+                        "cache_scope": scope,
                         "question_cache_hit": True,
+                        "used_history": False,
                         "similarity": hit.get("similarity"),
                         "tenant_id": resolved_tenant,
                     }
@@ -419,12 +486,22 @@ async def ask(
         sys_prompt = _build_tier2_system_prompt(schema_text)
         trajectory: list[str] = ["schema_resource"] if schema_text else []
 
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": question},
-        ]
+        messages: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
+        if prior_turns:
+            for turn in prior_turns:
+                prev_q = str(turn.get("question") or "").strip()
+                prev_sql = str(turn.get("sql") or "").strip()
+                prev_ans = str(turn.get("answer") or "").strip()
+                if prev_q:
+                    messages.append({"role": "user", "content": prev_q})
+                    summary_parts = [p for p in (prev_ans, f"SQL: {prev_sql}" if prev_sql else "") if p]
+                    if summary_parts:
+                        messages.append({"role": "assistant", "content": "\n".join(summary_parts)})
+        messages.append({"role": "user", "content": question})
+
         sqls: list[str] = []
         last_query_ok = False
+        last_query_data: dict[str, Any] | None = None
         cache_statuses: list[str | None] = []
         total_cost = 0.0
 
@@ -445,7 +522,14 @@ async def ask(
             tool_calls = msg.get("tool_calls") or []
             if not tool_calls:
                 answer = msg.get("content") or ""
-                if q_cache_enabled and not bypass and sqls and last_query_ok and answer:
+                if (
+                    q_cache_enabled
+                    and not bypass
+                    and not use_history
+                    and sqls
+                    and last_query_ok
+                    and answer
+                ):
                     await _store_question_cache(
                         resolved_base,
                         resolved_key,
@@ -460,13 +544,16 @@ async def ask(
                 return {
                     "answer": answer,
                     "sqls": sqls,
+                    "data": last_query_data,
                     "trajectory": trajectory,
                     "steps": step + 1,
                     "cost_usd": total_cost,
                     "latency_ms": (time.perf_counter() - t0) * 1000.0,
                     "cache_statuses": cache_statuses,
                     "route": "llm",
+                    "cache_scope": scope,
                     "question_cache_hit": False,
+                    "used_history": use_history,
                     "tenant_id": resolved_tenant,
                 }
             for call in tool_calls:
@@ -479,18 +566,24 @@ async def ask(
                 text = "".join(getattr(b, "text", "") for b in result.content)
                 if name == "run_query":
                     last_query_ok = not text.startswith("ERROR:")
+                    parsed_data = _parse_query_data(text)
+                    if parsed_data is not None:
+                        last_query_data = parsed_data
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": text})
 
         return {
             "answer": "Stopped: step limit reached.",
             "sqls": sqls,
+            "data": last_query_data,
             "trajectory": trajectory,
             "steps": MAX_STEPS,
             "cost_usd": total_cost,
             "latency_ms": (time.perf_counter() - t0) * 1000.0,
             "cache_statuses": cache_statuses,
             "route": "llm",
+            "cache_scope": scope,
             "question_cache_hit": False,
+            "used_history": use_history,
             "tenant_id": resolved_tenant,
         }
 

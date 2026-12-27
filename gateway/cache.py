@@ -282,6 +282,64 @@ class SlidingWindowLimiter:
         return True, 0.0
 
 
+class SessionHistoryStore:
+    """In-memory per-(tenant, session_id) TTL store for multi-turn /ask follow-ups."""
+
+    def __init__(self, max_turns: int = 5, ttl_seconds: float = 1800.0):
+        self.max_turns = max(1, max_turns)
+        self.ttl_seconds = max(1.0, ttl_seconds)
+        self._sessions: dict[tuple[str, str], tuple[float, list[dict[str, str]]]] = {}
+
+    def get_history(
+        self, tenant_id: str, session_id: str, now: float | None = None
+    ) -> list[dict[str, str]]:
+        if not session_id:
+            return []
+        ts = time.monotonic() if now is None else now
+        key = (tenant_id, session_id)
+        entry = self._sessions.get(key)
+        if not entry:
+            return []
+        updated_at, turns = entry
+        if ts - updated_at > self.ttl_seconds:
+            self._sessions.pop(key, None)
+            return []
+        return [dict(t) for t in turns]
+
+    def append_turn(
+        self,
+        tenant_id: str,
+        session_id: str,
+        question: str,
+        sql: str,
+        answer: str,
+        now: float | None = None,
+    ) -> int:
+        if not session_id:
+            return 0
+        ts = time.monotonic() if now is None else now
+        turns = self.get_history(tenant_id, session_id, now=ts)
+        turns.append({"question": question, "sql": sql, "answer": answer})
+        if len(turns) > self.max_turns:
+            turns = turns[-self.max_turns :]
+        self._sessions[(tenant_id, session_id)] = (ts, turns)
+        return len(turns)
+
+    def clear_session(self, tenant_id: str, session_id: str) -> bool:
+        return self._sessions.pop((tenant_id, session_id), None) is not None
+
+    def prune_expired(self, now: float | None = None) -> int:
+        ts = time.monotonic() if now is None else now
+        expired = [
+            key
+            for key, (updated_at, _) in self._sessions.items()
+            if ts - updated_at > self.ttl_seconds
+        ]
+        for key in expired:
+            self._sessions.pop(key, None)
+        return len(expired)
+
+
 _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 
 
@@ -725,6 +783,28 @@ class PostgresStore:
             "avg_judgment_score": round(float(j_avg), 4) if j_avg is not None else None,
         }
 
+    async def evict_question_cache(
+        self, tenant_id: str, question: str, sql: str | None = None
+    ) -> int:
+        """Delete tenant question_cache rows matching the question or SQL (feedback self-heal)."""
+        pool = self._require_pool()
+        prefix = f"{tenant_id}:%"
+        async with pool.connection() as conn, conn.cursor() as cur:
+            if sql and sql.strip():
+                await cur.execute(
+                    """DELETE FROM question_cache
+                       WHERE scope LIKE %s
+                         AND (LOWER(question) = LOWER(%s) OR sql = %s)""",
+                    (prefix, question.strip(), sql.strip()),
+                )
+            else:
+                await cur.execute(
+                    """DELETE FROM question_cache
+                       WHERE scope LIKE %s AND LOWER(question) = LOWER(%s)""",
+                    (prefix, question.strip()),
+                )
+            return int(cur.rowcount or 0)
+
     async def prune_expired(self) -> dict[str, int]:
         """Delete expired rows from cache_entries and question_cache."""
         pool = self._require_pool()
@@ -968,6 +1048,26 @@ class MemoryStore:
             "judgment_count": j_count,
             "avg_judgment_score": round(j_avg, 4) if j_avg is not None else None,
         }
+
+    async def evict_question_cache(
+        self, tenant_id: str, question: str, sql: str | None = None
+    ) -> int:
+        """Delete matching tenant question_cache entries from memory."""
+        prefix = f"{tenant_id}:"
+        q_low = question.strip().lower()
+        sql_clean = (sql or "").strip()
+        to_delete = [
+            key
+            for key, entry in self.question_entries.items()
+            if str(entry.get("scope", "")).startswith(prefix)
+            and (
+                str(entry.get("question", "")).strip().lower() == q_low
+                or (bool(sql_clean) and str(entry.get("sql", "")).strip() == sql_clean)
+            )
+        ]
+        for key in to_delete:
+            self.question_entries.pop(key, None)
+        return len(to_delete)
 
     async def prune_expired(self) -> dict[str, int]:
         """Delete expired rows from in-memory cache stores."""

@@ -81,6 +81,39 @@ class MetricSpec:
 
 
 @dataclass(frozen=True)
+class PIISpec:
+    blocked_columns: dict[str, frozenset[str]] = field(default_factory=dict)
+    masked_columns: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    def blocked_for(self, table: str | None = None) -> frozenset[str]:
+        cols = set(self.blocked_columns.get("*", ()))
+        if table:
+            cols.update(self.blocked_columns.get(table.lower(), ()))
+        return frozenset(cols)
+
+    def table_specific_blocked(self, table: str) -> frozenset[str]:
+        return self.blocked_columns.get(table.lower(), frozenset())
+
+    def masked_for(self, table: str | None = None) -> dict[str, str]:
+        cols = dict(self.masked_columns.get("*", {}))
+        if table:
+            cols.update(self.masked_columns.get(table.lower(), {}))
+        return cols
+
+    def all_blocked(self) -> frozenset[str]:
+        out: set[str] = set()
+        for cols in self.blocked_columns.values():
+            out.update(cols)
+        return frozenset(out)
+
+    def all_masked(self) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for mapping in self.masked_columns.values():
+            out.update(mapping)
+        return out
+
+
+@dataclass(frozen=True)
 class SemanticLayer:
     schema: str
     llm_notes: tuple[str, ...]
@@ -96,6 +129,7 @@ class SemanticLayer:
     complex_tokens: frozenset[str]
     complex_phrases: tuple[str, ...]
     entity_id_words: tuple[str, ...]
+    pii: PIISpec = field(default_factory=PIISpec)
 
     def qualified_table(self, entity_name: str, *, include_alias: bool = True) -> str:
         ent = self.entities[entity_name]
@@ -171,12 +205,19 @@ class SemanticLayer:
         """Build the Tier-2 schema-aware system prompt for this semantic layer."""
         notes = " ".join(self.llm_notes).strip()
         notes_line = f"Note: {notes} " if notes else ""
+        pii_blocked = sorted(self.pii.all_blocked())
+        pii_line = (
+            f"Never reference restricted PII columns ({', '.join(pii_blocked)}) or SELECT * "
+            "on tables with restricted columns. "
+            if pii_blocked
+            else ""
+        )
         return (
             f"You are a careful data analyst working on the Postgres `{self.schema}` schema.\n"
             "Here is the exact schema (do NOT waste steps calling list_tables or "
             "describe_table unless you need clarification):\n"
             f"{schema_text}\n"
-            f"{notes_line}"
+            f"{notes_line}{pii_line}"
             "Call run_query directly with a single Postgres SELECT, then answer concisely "
             "using only query results and include the final SQL."
         )
@@ -270,6 +311,35 @@ def parse_semantic_layer(data: dict[str, Any]) -> SemanticLayer:
 
     rankings = tuple(data.get("rankings") or ())
     guards = data.get("guardrails") or {}
+    raw_pii = data.get("pii") or {}
+    blocked_cols: dict[str, frozenset[str]] = {}
+    for tbl_key, cols in (raw_pii.get("blocked_columns") or {}).items():
+        key_norm = "*" if str(tbl_key).strip() == "*" else _validate_ident(
+            str(tbl_key).strip(), "table"
+        ).lower()
+        blocked_cols[key_norm] = frozenset(
+            _validate_ident(str(c).strip(), "column").lower() for c in (cols or []) if str(c).strip()
+        )
+    masked_cols: dict[str, dict[str, str]] = {}
+    valid_strategies = {"redact", "email", "last4", "hash"}
+    for tbl_key, col_map in (raw_pii.get("masked_columns") or {}).items():
+        key_norm = "*" if str(tbl_key).strip() == "*" else _validate_ident(
+            str(tbl_key).strip(), "table"
+        ).lower()
+        parsed_map: dict[str, str] = {}
+        if isinstance(col_map, list):
+            for c in col_map:
+                parsed_map[_validate_ident(str(c).strip(), "column").lower()] = "redact"
+        elif isinstance(col_map, dict):
+            for c, strat in col_map.items():
+                strat_norm = str(strat or "redact").strip().lower()
+                if strat_norm not in valid_strategies:
+                    raise ValueError(
+                        f"Invalid PII masking strategy {strat!r} for column {c!r}; "
+                        f"expected one of {sorted(valid_strategies)}."
+                    )
+                parsed_map[_validate_ident(str(c).strip(), "column").lower()] = strat_norm
+        masked_cols[key_norm] = parsed_map
 
     return SemanticLayer(
         schema=schema,
@@ -288,6 +358,7 @@ def parse_semantic_layer(data: dict[str, Any]) -> SemanticLayer:
         complex_tokens=frozenset(str(t).lower() for t in (guards.get("complex_tokens") or [])),
         complex_phrases=tuple(str(p).lower() for p in (guards.get("complex_phrases") or [])),
         entity_id_words=tuple(str(w).lower() for w in (guards.get("entity_id_words") or [])),
+        pii=PIISpec(blocked_columns=blocked_cols, masked_columns=masked_cols),
     )
 
 

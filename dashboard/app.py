@@ -2,6 +2,7 @@
 
 import json
 import os
+import uuid
 
 import httpx
 import pandas as pd
@@ -10,6 +11,7 @@ import psycopg
 import streamlit as st
 from dotenv import load_dotenv
 
+from agent.charts import infer_chart_spec as _infer_chart_spec_raw
 from gateway.pricing import estimate_cost
 
 load_dotenv()
@@ -167,12 +169,75 @@ def _cache_badge_for_result(res: dict) -> tuple[str, str]:
     return "warning", "Live Gemini (Miss)"
 
 
+def infer_chart_spec(df: pd.DataFrame) -> dict | None:
+    """Infer an automatic Plotly chart or KPI card from a SQL result DataFrame."""
+    if df is None or df.empty:
+        return None
+    return _infer_chart_spec_raw(list(df.columns), df.values.tolist())
+
+
+def _render_result_visuals(data_payload: dict | None) -> None:
+    """Render auto-detected KPI/Plotly chart, interactive dataframe, and CSV export."""
+    if not data_payload or not data_payload.get("columns"):
+        return
+    cols = list(data_payload.get("columns") or [])
+    rows = list(data_payload.get("rows") or [])
+    if not rows:
+        return
+    df = pd.DataFrame(rows, columns=cols)
+    masked_cols = data_payload.get("pii_masked_columns") or []
+    if masked_cols:
+        st.info(f"PII masking applied to column(s): `{'`, `'.join(masked_cols)}`")
+
+    spec = data_payload.get("chart_spec") or infer_chart_spec(df)
+    if spec:
+        if spec["kind"] == "kpi":
+            st.metric(spec["label"].replace("_", " ").title(), f"{spec['value']:,.2f}")
+        elif spec["kind"] == "line":
+            plot_df = df.copy()
+            plot_df[spec["y"]] = pd.to_numeric(plot_df[spec["y"]], errors="coerce")
+            fig = px.line(
+                plot_df,
+                x=spec["x"],
+                y=spec["y"],
+                markers=True,
+                color_discrete_sequence=["#06B6D4"],
+            )
+            fig.update_layout(margin={"l": 10, "r": 10, "t": 20, "b": 10}, height=300)
+            st.plotly_chart(fig, use_container_width=True)
+        elif spec["kind"] == "bar":
+            plot_df = df.copy()
+            plot_df[spec["y"]] = pd.to_numeric(plot_df[spec["y"]], errors="coerce")
+            fig = px.bar(
+                plot_df,
+                x=spec["x"],
+                y=spec["y"],
+                color_discrete_sequence=["#8B5CF6"],
+            )
+            fig.update_layout(margin={"l": 10, "r": 10, "t": 20, "b": 10}, height=300)
+            st.plotly_chart(fig, use_container_width=True)
+
+    st.dataframe(df, use_container_width=True, hide_index=True)
+    st.download_button(
+        "Download CSV",
+        data=df.to_csv(index=False).encode("utf-8"),
+        file_name="sql_analyst_result.csv",
+        mime="text/csv",
+    )
+
+
 def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
     st.caption(
-        "Ask a plain-English analytics question. Requests route through the secured FastAPI "
-        "gateway with tenant-scoped caching, TTL, data watermark, and live read-only SQL."
+        "Ask plain-English analytics questions (including multi-turn follow-ups like "
+        "'Now filter to US only'). Requests route through the secured FastAPI gateway "
+        "with tenant-scoped caching, PII masking, and self-healing feedback."
     )
-    col_q, col_t, col_b = st.columns([4, 1, 1])
+    if "chat_session_id" not in st.session_state:
+        st.session_state["chat_session_id"] = f"st-{uuid.uuid4().hex[:10]}"
+    if "chat_turns" not in st.session_state:
+        st.session_state["chat_turns"] = []
+
+    col_q, col_t, col_b, col_r = st.columns([4, 1, 1, 1])
     with col_q:
         question = st.text_input(
             "Question",
@@ -183,6 +248,21 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
         tenant_id = st.selectbox("Tenant", ["default", "sales", "finance"], index=0)
     with col_b:
         bypass = st.toggle("Bypass cache", value=False)
+    with col_r:
+        if st.button("New chat", use_container_width=True):
+            old_sid = st.session_state["chat_session_id"]
+            try:
+                httpx.delete(
+                    f"{GATEWAY_URL}/sessions/{old_sid}",
+                    headers={**_gateway_headers(), "X-Tenant-Id": tenant_id},
+                    timeout=10,
+                )
+            except httpx.HTTPError:
+                pass
+            st.session_state["chat_session_id"] = f"st-{uuid.uuid4().hex[:10]}"
+            st.session_state["chat_turns"] = []
+            st.session_state.pop("last_ask", None)
+            st.rerun()
 
     if st.button("Ask", type="primary"):
         if not question.strip():
@@ -197,6 +277,7 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
                             "question": question.strip(),
                             "tenant_id": tenant_id,
                             "bypass_cache": bypass,
+                            "session_id": st.session_state["chat_session_id"],
                         },
                         timeout=120,
                     )
@@ -206,6 +287,14 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
                         data = resp.json()
                         data["_question"] = question.strip()
                         st.session_state["last_ask"] = data
+                        st.session_state["chat_turns"].append(
+                            {
+                                "question": question.strip(),
+                                "answer": data.get("answer") or "",
+                                "route": data.get("route") or "",
+                                "used_history": bool(data.get("used_history", False)),
+                            }
+                        )
                         st.cache_data.clear()
                 except httpx.HTTPError as e:
                     st.error(f"Could not reach gateway at {GATEWAY_URL}: {e}")
@@ -213,13 +302,15 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
     res = st.session_state.get("last_ask")
     if res:
         level, badge = _cache_badge_for_result(res)
+        ctx_tag = " · Follow-up context" if res.get("used_history") else ""
         getattr(st, level)(
-            f"**{badge}** · Tenant: `{res.get('tenant_id', 'default')}` · "
+            f"**{badge}{ctx_tag}** · Tenant: `{res.get('tenant_id', 'default')}` · "
             f"Steps: **{res.get('steps', 0)}** · "
             f"Cost: **${float(res.get('cost_usd', 0.0)):.6f}** · "
             f"Latency: **{_fmt_latency(float(res.get('latency_ms', 0.0)))}**"
         )
         st.markdown(res.get("answer") or "_No answer returned._")
+        _render_result_visuals(res.get("data"))
         sqls = res.get("sqls") or []
         last_sql = sqls[-1] if sqls else ""
         if last_sql:
@@ -230,8 +321,8 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
         b_up, b_down, _spacer = st.columns([1, 1, 4])
         cache_status = ",".join(str(s) for s in (res.get("cache_statuses") or []) if s)
         for btn, rating, label in (
-            (b_up, "up", "Helpful (Thumbs Up)"),
-            (b_down, "down", "Needs work (Thumbs Down)"),
+            (b_up, "up", "Helpful (Pin SQL)"),
+            (b_down, "down", "Needs work (Evict Cache)"),
         ):
             with btn:
                 if st.button(label, key=f"fb_{rating}", use_container_width=True):
@@ -247,16 +338,38 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
                                 "rating": rating,
                                 "comment": comment,
                                 "cache_status": cache_status,
+                                "cache_scope": res.get("cache_scope", ""),
                             },
                             timeout=15,
                         )
                         if fb_resp.status_code == 200:
-                            st.success("Feedback saved to Supabase.")
+                            fb_json = fb_resp.json()
+                            action = fb_json.get("cache_action", "none")
+                            if action == "evicted":
+                                st.warning(
+                                    f"Feedback saved · Evicted {fb_json.get('evicted_count', 0)} "
+                                    "cached entry(s) so future queries refresh live."
+                                )
+                            elif action == "pinned":
+                                st.success("Feedback saved · Verified SQL pinned to cache.")
+                            else:
+                                st.success("Feedback saved.")
                             st.cache_data.clear()
                         else:
                             st.error(f"Could not save feedback: HTTP {fb_resp.status_code}")
                     except httpx.HTTPError as e:
                         st.error(f"Feedback request failed: {e}")
+
+    if len(st.session_state.get("chat_turns", [])) > 1:
+        with st.expander(
+            f"Conversation history ({len(st.session_state['chat_turns'])} turns · "
+            f"session `{st.session_state['chat_session_id']}`)"
+        ):
+            for idx, turn in enumerate(st.session_state["chat_turns"], start=1):
+                st.markdown(f"**Turn {idx}:** {turn['question']}")
+                st.caption(f"Route: `{turn['route']}` · Follow-up: `{turn['used_history']}`")
+                st.markdown(turn["answer"])
+                st.divider()
 
     with st.expander("Saved feedback & gold.json export preview"):
         if feedback_df.empty:

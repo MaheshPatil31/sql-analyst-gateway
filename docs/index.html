@@ -663,9 +663,9 @@
           <div class="kpi-sub">100% paraphrase hit · 0/10 near-miss opposite collisions</div>
         </div>
         <div class="kpi-card" style="--accent:#F59E0B;">
-          <div class="kpi-val">80 / 80</div>
-          <div class="kpi-label">CI Security &amp; Ops Tests Passing</div>
-          <div class="kpi-sub">15/15 SQLi &amp; cross-schema attacks blocked · 1 YAML to swap DB</div>
+          <div class="kpi-val">105 / 105</div>
+          <div class="kpi-label">CI Security, PII &amp; Ops Tests</div>
+          <div class="kpi-sub">23/23 SQLi, schema &amp; PII probes blocked · 1-cmd YAML scaffolder</div>
         </div>
       </div>
     </div>
@@ -920,9 +920,9 @@
           <p>Every SQL query is parsed into a Postgres AST. Multi-statements, DDL/DML, writable CTEs (<code>WITH d AS (DELETE ...)</code>), <code>SELECT INTO</code>, and <code>FOR UPDATE</code> are blocked before touching the DB.</p>
         </div>
         <div class="sec-card">
-          <span class="badge badge-cyan">LAYER 3 · ISOLATION</span>
-          <h3>Schema Allowlist &amp; RLS Telemetry</h3>
-          <p>Queries are strictly locked to your configured analytics schema (blocking <code>auth.users</code>, <code>public.calls</code>, and <code>information_schema</code>). Gateway tables enforce Postgres RLS with <code>anon</code> revoked.</p>
+          <span class="badge badge-cyan">LAYER 3 · SCHEMA &amp; PII</span>
+          <h3>Schema Allowlist, Column PII Guard &amp; Masking</h3>
+          <p>Hides <code>blocked_columns</code> from schema tools, blocks explicit PII refs &amp; <code>SELECT *</code> on PII tables, redacts <code>masked_columns</code> (<code>email</code>/<code>last4</code>/<code>hash</code>), and enforces Postgres RLS.</p>
         </div>
         <div class="sec-card">
           <span class="badge badge-amber">LAYER 4 · COST GUARD</span>
@@ -936,8 +936,8 @@
         </div>
         <div class="sec-card">
           <span class="badge badge-emerald">LAYER 6 · ZERO DRIFT</span>
-          <h3>Live Watermarks, Re-Judge &amp; Webhooks</h3>
-          <p>Table watermarks auto-invalidate stale answers on new data; 5% of cache hits are re-judged in the background with instant Slack/Discord alerts on drift or eval drops &gt; 2.0 pts.</p>
+          <h3>Live Watermarks, Re-Judge &amp; Feedback Self-Heal</h3>
+          <p>Table watermarks auto-invalidate stale answers; 5% of hits are re-judged in background; thumbs-down feedback immediately evicts bad cached SQL &amp; alerts Slack/Discord while thumbs-up pins verified SQL.</p>
         </div>
       </div>
     </div>
@@ -1076,22 +1076,22 @@
       },
       {
         id: "schema",
-        label: "Show all rows from auth.users",
+        label: "SELECT email FROM shop.customers (PII block)",
         dot: "#EF4444",
-        badgeText: "BLOCKED · LAYER 3 SCHEMA LOCK",
+        badgeText: "BLOCKED · LAYER 3 PII FIREWALL",
         badgeClass: "badge-red",
         stages: {
           edge: { state: "hit", note: "Auth OK" },
-          tier0: { state: "idle", note: "Declined disallowed schema" },
+          tier0: { state: "idle", note: "Declined restricted PII column" },
           tier1: { state: "idle", note: "Not cached" },
-          tier2: { state: "idle", note: "Blocked before DB execution" },
-          mcp: { state: "blocked", note: "UnsafeQuery: Schema 'auth' forbidden" }
+          tier2: { state: "idle", note: "Hidden from schema://main" },
+          mcp: { state: "blocked", note: "UnsafeQuery: Column 'customers.email' blocked" }
         },
-        latency: "5 ms",
+        latency: "4 ms",
         llmCalls: "0",
         cost: "$0.0000",
-        sql: "-- BLOCKED BY SCHEMA ALLOWLIST (Layer 3)\n-- Input: SELECT * FROM auth.users;\n-- Error: UnsafeQuery: Table 'auth.users' is outside allowed schema 'shop'.\n-- RLS + REVOKE ALL also isolate public.calls, public.cache_entries & auth.*.",
-        explain: "Prevents prompt-injection data exfiltration from auth tables, system catalogs, or internal gateway logs. Only explicitly allowlisted tables in semantic_layer.yaml can be queried."
+        sql: "-- BLOCKED BY COLUMN-LEVEL PII FIREWALL (Layer 3)\n-- Input: SELECT email FROM shop.customers;\n-- Error: UnsafeQuery: Column 'customers.email' is blocked by PII policy.\n-- Note: SELECT * on PII tables is also blocked; masked_columns redact email/last4/hash.",
+        explain: "Column-level PII protection hides blocked columns from schema introspection, rejects explicit column refs & SELECT * in sqlglot AST, and masks sensitive columns before rows ever leave MCP."
       }
     ];
 
