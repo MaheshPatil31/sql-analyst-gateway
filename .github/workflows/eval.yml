@@ -1,0 +1,83 @@
+name: Scheduled Eval & Drift Check
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Optional max number of eval questions (blank = all)"
+        required: false
+        default: ""
+      delay:
+        description: "Delay between questions in seconds (for free-tier RPM)"
+        required: false
+        default: "5"
+  schedule:
+    # Weekly Monday 06:00 UTC (runs only if required repository secrets are configured)
+    - cron: "0 6 * * 1"
+
+jobs:
+  run-eval:
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'workflow_dispatch' || vars.ENABLE_SCHEDULED_EVAL == 'true' }}
+    env:
+      FASTEMBED_CACHE_PATH: ${{ github.workspace }}/.fastembed_cache
+      ADMIN_DATABASE_URL: ${{ secrets.ADMIN_DATABASE_URL }}
+      ANALYST_DATABASE_URL: ${{ secrets.ANALYST_DATABASE_URL }}
+      UPSTREAM_BASE_URL: ${{ secrets.UPSTREAM_BASE_URL }}
+      UPSTREAM_API_KEY: ${{ secrets.UPSTREAM_API_KEY }}
+      GATEWAY_API_KEY: ${{ secrets.GATEWAY_API_KEY }}
+      ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+      LLM_BASE_URL: http://127.0.0.1:8000/v1
+      LLM_API_KEY: ${{ secrets.GATEWAY_API_KEY || 'local-gateway' }}
+      MCP_SERVER_URL: http://127.0.0.1:8000/mcp
+      LLM_MODEL: gemini-3.5-flash-lite
+      JUDGE_MODEL: gemini-3.5-flash-lite
+      EMBED_MODE: local
+      EMBED_MODEL: BAAI/bge-small-en-v1.5
+      EMBED_DIM: "384"
+      SEMANTIC_THRESHOLD: "0.88"
+      QUESTION_SEMANTIC_THRESHOLD: "0.88"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Cache fastembed ONNX weights
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.FASTEMBED_CACHE_PATH }}
+          key: fastembed-bge-small-en-v1.5-v1
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Start gateway + mounted MCP in background
+        run: |
+          uvicorn gateway.main:app --host 127.0.0.1 --port 8000 > gateway.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8000/healthz >/dev/null; then
+              echo "Gateway is healthy"
+              exit 0
+            fi
+            sleep 1
+          done
+          cat gateway.log
+          exit 1
+
+      - name: Run eval suite (cache OFF vs ON)
+        run: |
+          DELAY="${{ github.event.inputs.delay || '5' }}"
+          LIMIT="${{ github.event.inputs.limit || '' }}"
+          CMD=(python -m evals.run_eval --cache both --delay "$DELAY")
+          if [ -n "$LIMIT" ]; then
+            CMD+=(--limit "$LIMIT")
+          fi
+          "${CMD[@]}"

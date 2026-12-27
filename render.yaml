@@ -1,0 +1,48 @@
+services:
+  - type: web
+    name: sql-analyst-gateway
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: SERVICE_MODE
+        value: gateway
+      - key: MOUNT_MCP
+        value: "true"
+      - key: EMBED_MODE
+        value: local
+      - key: EMBED_MODEL
+        value: BAAI/bge-small-en-v1.5
+      - key: EMBED_DIM
+        value: "384"
+      - key: SEMANTIC_THRESHOLD
+        value: "0.88"
+      - key: QUESTION_SEMANTIC_THRESHOLD
+        value: "0.88"
+      - key: CACHE_TTL_SECONDS
+        value: "3600"
+      - key: CACHE_PRUNE_INTERVAL_SECONDS
+        value: "300"
+      - key: RESOURCE_CACHE_TTL_S
+        value: "8"
+      - key: RATE_LIMIT_RPM
+        value: "60"
+      - key: SAMPLE_RATE
+        value: "0.05"
+      - key: LLM_MODEL
+        value: gemini-3.5-flash-lite
+      - key: JUDGE_MODEL
+        value: gemini-3.5-flash-lite
+      - key: UPSTREAM_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta/openai
+      - key: UPSTREAM_API_KEY
+        sync: false
+      - key: ADMIN_DATABASE_URL
+        sync: false
+      - key: ANALYST_DATABASE_URL
+        sync: false
+      - key: GATEWAY_API_KEY
+        sync: false
+      - key: ALERT_WEBHOOK_URL
+        sync: false

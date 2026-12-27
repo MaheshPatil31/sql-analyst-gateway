@@ -1,0 +1,317 @@
+# Declarative Semantic Layer for SQL Analyst Gateway
+# Swap or point SEMANTIC_LAYER_PATH to another YAML file to connect any Postgres schema
+# without modifying agent/router.py, mcp_server/server.py, or agent/agent.py.
+
+schema: shop
+
+llm_notes:
+  - "orders.status is 'completed' or 'cancelled'."
+  - "Revenue is computed as SUM(order_items.quantity * order_items.unit_price)."
+
+watermark:
+  count_tables:
+    - customers
+    - products
+    - orders
+    - order_items
+  max_columns:
+    - table: orders
+      column: id
+      label: max_order_id
+      default: "0"
+    - table: orders
+      column: order_date
+      label: max_order_date
+      cast: text
+      default: "''"
+
+entities:
+  customers:
+    table: customers
+    alias: c
+    id_column: id
+    label_column: name
+    singular_synonyms: [customer, buyer, spender]
+    plural_synonyms: [customers, buyers, spenders]
+    count_intent: count_customers
+    count_alias: customer_count
+    count_label: Customer count
+    count_priority: 20
+    list_intent: list_customers_by_{dimension}
+    list_label: "Customers in {value}"
+
+  products:
+    table: products
+    alias: p
+    id_column: id
+    label_column: name
+    singular_synonyms: [product, item]
+    plural_synonyms: [products, items]
+    count_intent: count_products
+    count_alias: product_count
+    count_label: Product count
+    count_priority: 30
+
+  orders:
+    table: orders
+    alias: o
+    id_column: id
+    singular_synonyms: [order]
+    plural_synonyms: [orders]
+    count_intent: count_orders
+    count_alias: order_count
+    count_label: Order count
+    count_priority: 10
+
+  order_items:
+    table: order_items
+    alias: oi
+    id_column: order_id
+    singular_synonyms: [order_item]
+    plural_synonyms: [order_items]
+
+joins:
+  - left: customers
+    right: orders
+    condition: "o.customer_id = c.id"
+  - left: orders
+    right: order_items
+    condition: "oi.order_id = o.id"
+  - left: products
+    right: order_items
+    condition: "oi.product_id = p.id"
+
+dimensions:
+  country:
+    entity: customers
+    column: country
+    synonyms: [country, countries]
+    group_by_patterns: [country]
+    allowed_values:
+      US: [us, usa, "united states"]
+      UK: [uk, gb, britain, england, "united kingdom"]
+      DE: [de, germany]
+      IN: [india]
+      JP: [jp, japan]
+    groupable_counts:
+      - entity: customers
+        intent: count_customers_by_country
+        alias: customer_count
+        label: Customers per country
+    groupable_metrics:
+      - metric: revenue
+        intent: revenue_by_country
+        label: "Revenue by country ({status})"
+    listable_entity: customers
+
+  category:
+    entity: products
+    column: category
+    synonyms: [category, categories]
+    group_by_patterns: [category, "product category"]
+    allowed_values:
+      books: [books]
+      toys: [toys]
+      tech: [tech]
+      home: [home]
+    distinct_list:
+      list_intent: list_categories
+      list_label: Distinct product categories
+      count_intent: count_categories
+      count_alias: category_count
+      count_label: Distinct category count
+      exclude_tokens: [revenue, sales, price, expensive, cheapest]
+    groupable_metrics:
+      - metric: revenue
+        intent: revenue_by_category
+        label: "Revenue by category ({status})"
+
+  status:
+    entity: orders
+    column: status
+    synonyms: [status, statuses]
+    group_by_patterns: [status]
+    default_value: completed
+    allowed_values:
+      completed: [completed, complete, fulfilled]
+      cancelled: [cancelled, canceled]
+    groupable_counts:
+      - entity: orders
+        intent: count_orders_by_status
+        alias: order_count
+        label: Orders by status
+
+metrics:
+  revenue:
+    entity: order_items
+    expression: "SUM(oi.quantity * oi.unit_price)"
+    alias: revenue
+    synonyms: [revenue, sales]
+    default_filters:
+      status: completed
+    total_query:
+      intent: total_revenue
+      alias: total_revenue
+      label: "Total revenue ({status})"
+      triggers: [total, overall, all]
+
+  quantity:
+    entity: order_items
+    expression: "SUM(oi.quantity)"
+    alias: total_qty
+    synonyms: [quantity, units, sold]
+    total_query:
+      intent: total_items_quantity
+      alias: total_quantity
+      label: Total item quantity sold
+      expression: "SUM(quantity)"
+      triggers: [total, sum]
+      require_tokens: [quantity, units]
+
+  price:
+    entity: products
+    expression: "price"
+    alias: price
+    synonyms: [price]
+
+rankings:
+  - intent: top_customers_by_revenue
+    entity: customers
+    metric: revenue
+    trigger_tokens: [top, best, highest, biggest]
+    entity_singular_tokens: [customer, buyer, spender]
+    entity_plural_tokens: [customers, buyers, spenders]
+    default_filters:
+      status: completed
+    optional_filters: [country]
+    select_columns: [c.id, c.name]
+    group_by: [c.id, c.name]
+    order_tiebreaker: c.id ASC
+    default_limit: 5
+    label: "Top {limit} customer(s) by revenue"
+
+  - intent: top_products_by_price
+    entity: products
+    metric: price
+    aggregated: false
+    high_tokens: [expensive, priciest, costliest]
+    low_tokens: [cheapest]
+    entity_singular_tokens: [product, item]
+    entity_plural_tokens: [products, items]
+    optional_filters: [category]
+    select_columns: [name, price]
+    order_column: price
+    order_tiebreaker: id ASC
+    default_limit: 5
+    label: "Top {limit} product(s) by price ({direction})"
+
+  - intent: top_products_by_sales
+    entity: products
+    metric: revenue
+    alt_metric:
+      metric: quantity
+      trigger_tokens: [quantity, units, sold]
+    trigger_tokens: [top, best, highest, most]
+    direct_entity_tokens: [seller, sellers, selling]
+    direct_singular_tokens: [seller, product]
+    direct_plural_tokens: [sellers, products]
+    paired_entity_tokens: [product, products]
+    paired_metric_tokens: [sold, revenue, sales, quantity]
+    default_filters:
+      status: completed
+    optional_filters: [category]
+    select_columns: [p.id, p.name]
+    group_by: [p.id, p.name]
+    order_tiebreaker: p.id ASC
+    default_limit: 5
+    label: "Top {limit} product(s) by {metric_alias}"
+
+guardrails:
+  blocked_tokens:
+    - delete
+    - drop
+    - update
+    - insert
+    - alter
+    - truncate
+    - create
+    - ignore
+    - override
+    - system
+    - public
+    - auth
+    - calls
+    - judgments
+    - password
+  unknown_column_tokens:
+    - email
+    - emails
+    - phone
+    - address
+    - refund
+    - refunds
+    - reason
+    - reasons
+    - weather
+    - discount
+    - discounts
+    - coupon
+    - coupons
+    - shipping
+    - review
+    - reviews
+    - rating
+    - ratings
+  complex_tokens:
+    - never
+    - without
+    - not
+    - between
+    - after
+    - before
+    - since
+    - until
+    - monthly
+    - month
+    - months
+    - year
+    - yearly
+    - january
+    - february
+    - march
+    - april
+    - may
+    - june
+    - july
+    - august
+    - september
+    - october
+    - november
+    - december
+    - q1
+    - q2
+    - q3
+    - q4
+    - "2024"
+    - "2025"
+    - "2026"
+    - average
+    - avg
+    - mean
+    - earliest
+    - latest
+    - min
+    - max
+    - signed
+    - created
+    - having
+  complex_phrases:
+    - "more than"
+    - "greater than"
+    - "less than"
+    - "at least"
+    - "at most"
+    - "over "
+    - "under "
+    - "no orders"
+  entity_id_words: [product, customer]
