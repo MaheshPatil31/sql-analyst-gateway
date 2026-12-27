@@ -1,26 +1,48 @@
 """Streamlit dashboard for SQL Analyst Gateway: Ask AI, caching, accuracy, and drift."""
 
+import html
 import json
 import os
+import sys
 import uuid
+from pathlib import Path
 
 import httpx
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import psycopg
 import streamlit as st
 from dotenv import load_dotenv
+
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 from agent.charts import infer_chart_spec as _infer_chart_spec_raw
 from gateway.pricing import estimate_cost
 
 load_dotenv()
 
-DB_URL = os.environ.get(
+
+def _get_secret(key: str, default: str = "") -> str:
+    val = os.environ.get(key)
+    if val:
+        return val
+    try:
+        secret_val = st.secrets.get(key)
+        if secret_val is not None:
+            return str(secret_val)
+    except Exception:  # noqa: BLE001 - st.secrets unavailable without secrets.toml
+        return default
+    return default
+
+
+DB_URL = _get_secret(
     "ADMIN_DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/analyst_db"
 )
-GATEWAY_URL = os.environ.get("GATEWAY_URL", "http://127.0.0.1:8000").rstrip("/")
-GATEWAY_API_KEY = os.environ.get("GATEWAY_API_KEY", "")
+GATEWAY_URL = _get_secret("GATEWAY_URL", "http://127.0.0.1:8000").rstrip("/")
+GATEWAY_API_KEY = _get_secret("GATEWAY_API_KEY", "")
 
 _STATUS_LABELS = {
     "direct": "Direct DB (0 LLM)",
@@ -37,12 +59,873 @@ _STATUS_COLORS = {
 _VERDICT_COLORS = {
     "equivalent": "#10B981",
     "minor_diff": "#F59E0B",
-    "drift": "#EF4444",
+    "drift": "#F43F5E",
 }
 _CACHE_MODE_COLORS = {
     "off": "#64748B",
     "on": "#10B981",
 }
+
+_PLOTLY_CONFIG = {"displaylogo": False, "responsive": True}
+
+_ICON_SHIELD = (
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>'
+)
+_ICON_DOLLAR = (
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+    '<line x1="12" y1="1" x2="12" y2="23"/>'
+    '<path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>'
+)
+_ICON_BOLT = (
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+    '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>'
+)
+_ICON_CHECK = (
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>'
+    '<polyline points="22 4 12 14.01 9 11.01"/></svg>'
+)
+_ICON_ACTIVITY = (
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+    '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>'
+)
+_ICON_ALERT = (
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86'
+    'a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/>'
+    '<line x1="12" y1="17" x2="12.01" y2="17"/></svg>'
+)
+_BRAND_LOGO = (
+    '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" '
+    'xmlns="http://www.w3.org/2000/svg">'
+    '<defs><linearGradient id="gwGrad" x1="0" y1="0" x2="24" y2="24" '
+    'gradientUnits="userSpaceOnUse">'
+    '<stop offset="0%" stop-color="#A78BFA"/>'
+    '<stop offset="55%" stop-color="#22D3EE"/>'
+    '<stop offset="100%" stop-color="#34D399"/>'
+    "</linearGradient></defs>"
+    '<rect x="2.5" y="2.5" width="19" height="19" rx="5.5" '
+    'stroke="url(#gwGrad)" stroke-width="1.8" fill="rgba(139,92,246,0.12)"/>'
+    '<path d="M7.5 9.5C7.5 8.12 9.51 7 12 7C14.49 7 16.5 8.12 16.5 9.5'
+    'C16.5 10.88 14.49 12 12 12C9.51 12 7.5 10.88 7.5 9.5Z" '
+    'stroke="url(#gwGrad)" stroke-width="1.6"/>'
+    '<path d="M7.5 9.5V14.5C7.5 15.88 9.51 17 12 17C14.49 17 16.5 15.88 16.5 14.5V9.5" '
+    'stroke="url(#gwGrad)" stroke-width="1.6" stroke-linecap="round"/>'
+    "</svg>"
+)
+
+_GLOSSARY_ITEMS = [
+    (
+        "#8B5CF6",
+        "Direct DB (0 LLM)",
+        "Simple question answered straight from Postgres without calling Gemini ($0).",
+    ),
+    ("#64748B", "Miss", "Called Gemini live (costs money)."),
+    ("#10B981", "Exact hit", "Identical prompt served from cache ($0)."),
+    ("#06B6D4", "Semantic hit", "Similar phrasing matched via vector similarity ($0)."),
+    (
+        "#22D3EE",
+        "Question Cache hit",
+        "Paraphrase skipped all LLM steps and re-ran SQL live ($0).",
+    ),
+    ("#38BDF8", "Typical (p50)", "Half of calls finish faster than this."),
+    ("#94A3B8", "Slowest 5% (p95)", "Tail latency for slow calls."),
+    (
+        "#A78BFA",
+        "Judge score",
+        "0.0-1.0 agreement between cached and fresh Gemini replies (1.0 = identical).",
+    ),
+]
+
+
+def _inject_custom_css() -> None:
+    """Inject refined Obsidian Telemetry styling (Linear x Vercel x Langfuse aesthetic)."""
+    st.markdown(
+        """
+        <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+
+        :root {
+            --bg-canvas: #070B14;
+            --bg-surface: rgba(15, 23, 42, 0.64);
+            --bg-surface-strong: rgba(15, 23, 42, 0.88);
+            --bg-hover: rgba(30, 41, 59, 0.72);
+            --border-hairline: rgba(148, 163, 184, 0.14);
+            --border-strong: rgba(148, 163, 184, 0.24);
+            --text-primary: #F8FAFC;
+            --text-secondary: #94A3B8;
+            --text-muted: #64748B;
+            --violet: #8B5CF6;
+            --cyan: #06B6D4;
+            --emerald: #10B981;
+            --amber: #F59E0B;
+            --rose: #F43F5E;
+            --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+        }
+
+        html, body, [class*="css"], .stApp {
+            font-family: var(--font-sans);
+            color: var(--text-primary);
+        }
+
+        /* Ambient Obsidian Canvas */
+        .stApp, [data-testid="stAppViewContainer"] {
+            background:
+                radial-gradient(ellipse 65% 42% at 10% -5%, rgba(139, 92, 246, 0.16), transparent 60%),
+                radial-gradient(ellipse 55% 38% at 92% 0%, rgba(6, 182, 212, 0.12), transparent 55%),
+                linear-gradient(180deg, #070B14 0%, #090E1A 55%, #070B14 100%);
+            background-attachment: fixed;
+        }
+
+        /* Keep sidebar toggle accessible while making top chrome sleek & transparent */
+        [data-testid="stHeader"] {
+            background: transparent !important;
+            border-bottom: none !important;
+        }
+        #MainMenu, footer, [data-testid="stDecoration"] {
+            visibility: hidden;
+            height: 0;
+        }
+        .block-container {
+            padding-top: 2.1rem !important;
+            padding-bottom: 3rem !important;
+            max-width: 1380px;
+        }
+
+        /* Sidebar Surface */
+        [data-testid="stSidebar"] {
+            background: linear-gradient(180deg, #0A101E 0%, #070B14 100%) !important;
+            border-right: 1px solid var(--border-hairline);
+        }
+        [data-testid="stSidebar"] > div:first-child {
+            padding-top: 1.25rem;
+        }
+
+        .sidebar-brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 6px 2px 14px 2px;
+            margin-bottom: 6px;
+            border-bottom: 1px solid var(--border-hairline);
+        }
+        .sidebar-brand-title {
+            font-size: 0.94rem;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            color: var(--text-primary);
+            line-height: 1.2;
+        }
+        .sidebar-brand-sub {
+            font-size: 0.72rem;
+            color: var(--text-muted);
+            font-family: var(--font-mono);
+        }
+        .sidebar-sync-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            width: 100%;
+            justify-content: center;
+            margin-top: 8px;
+            padding: 6px 10px;
+            border-radius: 8px;
+            background: rgba(16, 185, 129, 0.08);
+            border: 1px solid rgba(16, 185, 129, 0.22);
+            color: #6EE7B7;
+            font-size: 0.72rem;
+            font-family: var(--font-mono);
+            letter-spacing: 0.02em;
+        }
+        .sidebar-section-label {
+            font-size: 0.70rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.1em;
+            color: var(--text-muted);
+            margin: 18px 0 10px 2px;
+        }
+        .glossary-card {
+            background: rgba(15, 23, 42, 0.55);
+            border: 1px solid rgba(148, 163, 184, 0.10);
+            border-radius: 10px;
+            padding: 9px 11px;
+            margin-bottom: 7px;
+            transition: border-color 0.18s ease, background 0.18s ease;
+        }
+        .glossary-card:hover {
+            border-color: rgba(139, 92, 246, 0.30);
+            background: rgba(30, 41, 59, 0.55);
+        }
+        .glossary-head {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            font-size: 0.79rem;
+            font-weight: 600;
+            color: #E2E8F0;
+            margin-bottom: 3px;
+        }
+        .glossary-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+        .glossary-desc {
+            font-size: 0.74rem;
+            line-height: 1.42;
+            color: var(--text-secondary);
+        }
+
+        /* Hero Header */
+        .hero-header {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 16px;
+            margin-bottom: 18px;
+        }
+        .hero-title-group {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+        }
+        .hero-logo-box {
+            width: 44px;
+            height: 44px;
+            border-radius: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: linear-gradient(135deg, rgba(139, 92, 246, 0.22), rgba(6, 182, 212, 0.16));
+            border: 1px solid rgba(139, 92, 246, 0.38);
+            box-shadow: 0 0 24px rgba(139, 92, 246, 0.18);
+            flex-shrink: 0;
+        }
+        .hero-title {
+            font-size: 1.72rem;
+            font-weight: 800;
+            letter-spacing: -0.03em;
+            line-height: 1.15;
+            margin: 0;
+            color: #F8FAFC;
+        }
+        .hero-title span {
+            background: linear-gradient(90deg, #C4B5FD 0%, #67E8F9 55%, #6EE7B7 100%);
+            -webkit-background-clip: text;
+            background-clip: text;
+            color: transparent;
+        }
+        .hero-subtitle {
+            font-size: 0.88rem;
+            color: var(--text-secondary);
+            margin-top: 3px;
+        }
+        .live-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 7px 13px;
+            border-radius: 999px;
+            background: rgba(15, 23, 42, 0.72);
+            border: 1px solid rgba(148, 163, 184, 0.16);
+            font-family: var(--font-mono);
+            font-size: 0.72rem;
+            font-weight: 600;
+            color: #CBD5E1;
+            letter-spacing: 0.04em;
+            backdrop-filter: blur(12px);
+        }
+        .pulse-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: var(--emerald);
+            box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7);
+            animation: gwPulse 2.2s infinite;
+            flex-shrink: 0;
+        }
+        .pulse-dot.amber {
+            background: var(--amber);
+            box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7);
+        }
+        .pulse-dot.cyan {
+            background: var(--cyan);
+            box-shadow: 0 0 0 0 rgba(6, 182, 212, 0.7);
+        }
+        @keyframes gwPulse {
+            0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55); }
+            70% { box-shadow: 0 0 0 7px rgba(16, 185, 129, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+        }
+
+        /* Status Banner Ribbon */
+        .status-ribbon {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            padding: 13px 18px;
+            border-radius: 13px;
+            margin-bottom: 18px;
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid var(--border-hairline);
+        }
+        .status-ribbon.healthy {
+            background: linear-gradient(90deg, rgba(16, 185, 129, 0.12), rgba(15, 23, 42, 0.72) 55%);
+            border-color: rgba(16, 185, 129, 0.30);
+        }
+        .status-ribbon.warning {
+            background: linear-gradient(90deg, rgba(245, 158, 11, 0.14), rgba(15, 23, 42, 0.74) 55%);
+            border-color: rgba(245, 158, 11, 0.34);
+        }
+        .status-ribbon.neutral {
+            background: linear-gradient(90deg, rgba(6, 182, 212, 0.11), rgba(15, 23, 42, 0.72) 55%);
+            border-color: rgba(6, 182, 212, 0.28);
+        }
+        .status-left {
+            display: flex;
+            align-items: center;
+            gap: 11px;
+            font-size: 0.88rem;
+            font-weight: 600;
+            color: #F1F5F9;
+        }
+        .status-chips {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+        .meta-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: rgba(15, 23, 42, 0.78);
+            border: 1px solid rgba(148, 163, 184, 0.16);
+            font-family: var(--font-mono);
+            font-size: 0.74rem;
+            color: #CBD5E1;
+            white-space: nowrap;
+        }
+        .meta-chip strong {
+            color: #F8FAFC;
+            font-weight: 600;
+        }
+
+        /* Bento KPI Cards */
+        .kpi-card {
+            position: relative;
+            background: linear-gradient(180deg, rgba(17, 24, 39, 0.84) 0%, rgba(11, 17, 32, 0.78) 100%);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(148, 163, 184, 0.14);
+            border-radius: 14px;
+            padding: 18px 20px 16px 20px;
+            overflow: hidden;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+            transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+            margin-bottom: 8px;
+        }
+        .kpi-card::before {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 2px;
+            background: var(--accent-line, linear-gradient(90deg, #8B5CF6, #06B6D4));
+            opacity: 0.85;
+        }
+        .kpi-card:hover {
+            transform: translateY(-2px);
+            border-color: rgba(139, 92, 246, 0.36);
+            box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+        }
+        .kpi-card.violet { --accent-line: linear-gradient(90deg, #8B5CF6, #6366F1); }
+        .kpi-card.emerald { --accent-line: linear-gradient(90deg, #10B981, #34D399); }
+        .kpi-card.cyan { --accent-line: linear-gradient(90deg, #06B6D4, #38BDF8); }
+        .kpi-card.indigo { --accent-line: linear-gradient(90deg, #818CF8, #22D3EE); }
+        .kpi-card.amber { --accent-line: linear-gradient(90deg, #F59E0B, #FBBF24); }
+        .kpi-card.rose { --accent-line: linear-gradient(90deg, #F43F5E, #FB7185); }
+
+        .kpi-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 10px;
+        }
+        .kpi-label {
+            font-size: 0.72rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+            color: var(--text-secondary);
+        }
+        .kpi-icon {
+            width: 30px;
+            height: 30px;
+            border-radius: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: rgba(148, 163, 184, 0.08);
+            border: 1px solid rgba(148, 163, 184, 0.14);
+            color: #CBD5E1;
+        }
+        .kpi-card.violet .kpi-icon {
+            background: rgba(139, 92, 246, 0.14);
+            border-color: rgba(139, 92, 246, 0.28);
+            color: #C4B5FD;
+        }
+        .kpi-card.emerald .kpi-icon {
+            background: rgba(16, 185, 129, 0.14);
+            border-color: rgba(16, 185, 129, 0.28);
+            color: #6EE7B7;
+        }
+        .kpi-card.cyan .kpi-icon {
+            background: rgba(6, 182, 212, 0.14);
+            border-color: rgba(6, 182, 212, 0.28);
+            color: #67E8F9;
+        }
+        .kpi-card.indigo .kpi-icon {
+            background: rgba(99, 102, 241, 0.14);
+            border-color: rgba(99, 102, 241, 0.28);
+            color: #A5B4FC;
+        }
+        .kpi-card.amber .kpi-icon {
+            background: rgba(245, 158, 11, 0.14);
+            border-color: rgba(245, 158, 11, 0.28);
+            color: #FCD34D;
+        }
+        .kpi-card.rose .kpi-icon {
+            background: rgba(244, 63, 94, 0.14);
+            border-color: rgba(244, 63, 94, 0.28);
+            color: #FDA4AF;
+        }
+        .kpi-value {
+            font-family: var(--font-mono);
+            font-variant-numeric: tabular-nums;
+            font-size: 1.85rem;
+            font-weight: 700;
+            letter-spacing: -0.03em;
+            color: #F8FAFC;
+            line-height: 1.15;
+            margin-bottom: 8px;
+        }
+        .kpi-sub {
+            font-size: 0.77rem;
+            color: var(--text-secondary);
+            font-family: var(--font-mono);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        /* Segmented Pill Navigation Tabs */
+        .stTabs {
+            margin-top: 10px;
+        }
+        .stTabs [data-baseweb="tab-list"] {
+            gap: 6px;
+            background: rgba(15, 23, 42, 0.72);
+            border: 1px solid var(--border-hairline);
+            border-radius: 12px;
+            padding: 5px;
+            margin-bottom: 18px;
+            backdrop-filter: blur(12px);
+        }
+        .stTabs [data-baseweb="tab"] {
+            height: 40px;
+            padding: 0 18px;
+            border-radius: 9px;
+            font-size: 0.85rem;
+            font-weight: 600;
+            color: var(--text-secondary);
+            background: transparent;
+            border: 1px solid transparent;
+            transition: all 0.18s ease;
+        }
+        .stTabs [data-baseweb="tab"]:hover {
+            color: #F8FAFC;
+            background: rgba(30, 41, 59, 0.55);
+        }
+        .stTabs [aria-selected="true"] {
+            color: #FFFFFF !important;
+            background: linear-gradient(
+                135deg,
+                rgba(139, 92, 246, 0.28),
+                rgba(6, 182, 212, 0.20)
+            ) !important;
+            border: 1px solid rgba(139, 92, 246, 0.45) !important;
+            box-shadow: 0 4px 14px rgba(139, 92, 246, 0.18);
+        }
+        .stTabs [data-baseweb="tab-highlight"],
+        .stTabs [data-baseweb="tab-border"] {
+            display: none !important;
+        }
+
+        /* Bordered Containers -> Glassmorphic Panels */
+        [data-testid="stVerticalBlockBorderWrapper"] {
+            background: rgba(15, 23, 42, 0.54) !important;
+            border: 1px solid rgba(148, 163, 184, 0.13) !important;
+            border-radius: 14px !important;
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
+        }
+
+        /* Section Sub-Headers */
+        .section-intro {
+            font-size: 0.86rem;
+            color: var(--text-secondary);
+            line-height: 1.55;
+            margin-bottom: 14px;
+            padding: 10px 14px;
+            border-left: 2px solid rgba(139, 92, 246, 0.55);
+            background: rgba(15, 23, 42, 0.45);
+            border-radius: 0 10px 10px 0;
+        }
+        .panel-eyebrow {
+            font-family: var(--font-mono);
+            font-size: 0.70rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.1em;
+            color: #94A3B8;
+            margin-bottom: 8px;
+        }
+
+        /* Telemetry Strip for Ask AI Results */
+        .telemetry-strip {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 10px;
+            padding: 12px 16px;
+            border-radius: 12px;
+            margin: 14px 0;
+            border: 1px solid var(--border-hairline);
+            backdrop-filter: blur(14px);
+        }
+        .telemetry-strip.success {
+            background: linear-gradient(90deg, rgba(16, 185, 129, 0.13), rgba(15, 23, 42, 0.74) 55%);
+            border-color: rgba(16, 185, 129, 0.34);
+        }
+        .telemetry-strip.info {
+            background: linear-gradient(90deg, rgba(6, 182, 212, 0.13), rgba(15, 23, 42, 0.74) 55%);
+            border-color: rgba(6, 182, 212, 0.34);
+        }
+        .telemetry-strip.warning {
+            background: linear-gradient(90deg, rgba(245, 158, 11, 0.13), rgba(15, 23, 42, 0.74) 55%);
+            border-color: rgba(245, 158, 11, 0.34);
+        }
+        .telemetry-badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.85rem;
+            font-weight: 600;
+            color: #F8FAFC;
+        }
+        .telemetry-pill-tag {
+            display: inline-flex;
+            align-items: center;
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 0.70rem;
+            font-family: var(--font-mono);
+            font-weight: 600;
+            background: rgba(139, 92, 246, 0.20);
+            border: 1px solid rgba(139, 92, 246, 0.40);
+            color: #DDD6FE;
+        }
+
+        /* PII Notice Pill */
+        .pii-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 7px 12px;
+            border-radius: 10px;
+            margin-bottom: 12px;
+            background: rgba(6, 182, 212, 0.10);
+            border: 1px solid rgba(6, 182, 212, 0.30);
+            color: #A5F3FC;
+            font-size: 0.80rem;
+        }
+        .pii-pill code {
+            background: rgba(15, 23, 42, 0.8);
+            color: #67E8F9;
+            padding: 1px 6px;
+            border-radius: 5px;
+            font-family: var(--font-mono);
+            font-size: 0.76rem;
+        }
+
+        /* Eval PASS / FAIL Banner */
+        .verdict-banner {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+            padding: 13px 18px;
+            border-radius: 12px;
+            margin-bottom: 16px;
+            border: 1px solid var(--border-hairline);
+        }
+        .verdict-banner.pass {
+            background: linear-gradient(90deg, rgba(16, 185, 129, 0.14), rgba(15, 23, 42, 0.76) 50%);
+            border-color: rgba(16, 185, 129, 0.36);
+        }
+        .verdict-banner.fail {
+            background: linear-gradient(90deg, rgba(244, 63, 94, 0.15), rgba(15, 23, 42, 0.76) 50%);
+            border-color: rgba(244, 63, 94, 0.38);
+        }
+        .verdict-tag {
+            display: inline-flex;
+            align-items: center;
+            padding: 3px 10px;
+            border-radius: 999px;
+            font-family: var(--font-mono);
+            font-size: 0.74rem;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+        }
+        .verdict-banner.pass .verdict-tag {
+            background: rgba(16, 185, 129, 0.22);
+            color: #6EE7B7;
+            border: 1px solid rgba(16, 185, 129, 0.45);
+        }
+        .verdict-banner.fail .verdict-tag {
+            background: rgba(244, 63, 94, 0.22);
+            color: #FDA4AF;
+            border: 1px solid rgba(244, 63, 94, 0.45);
+        }
+
+        /* Buttons */
+        .stButton > button[kind="primary"] {
+            background: linear-gradient(135deg, #7C3AED 0%, #0891B2 100%) !important;
+            border: 1px solid rgba(167, 139, 250, 0.35) !important;
+            color: #FFFFFF !important;
+            font-weight: 600 !important;
+            border-radius: 10px !important;
+            box-shadow: 0 6px 20px rgba(124, 58, 237, 0.28);
+            transition: transform 0.16s ease, filter 0.16s ease, box-shadow 0.16s ease;
+        }
+        .stButton > button[kind="primary"]:hover {
+            filter: brightness(1.09);
+            transform: translateY(-1px);
+            box-shadow: 0 8px 24px rgba(124, 58, 237, 0.42);
+        }
+        .stButton > button[kind="secondary"],
+        .stDownloadButton > button {
+            background: rgba(15, 23, 42, 0.78) !important;
+            border: 1px solid rgba(148, 163, 184, 0.20) !important;
+            color: #E2E8F0 !important;
+            font-weight: 500 !important;
+            border-radius: 10px !important;
+            transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+        }
+        .stButton > button[kind="secondary"]:hover,
+        .stDownloadButton > button:hover {
+            border-color: rgba(139, 92, 246, 0.50) !important;
+            background: rgba(30, 41, 59, 0.85) !important;
+            color: #FFFFFF !important;
+            transform: translateY(-1px);
+        }
+
+        /* Inputs & Selectboxes */
+        [data-testid="stTextInput"] input,
+        [data-baseweb="select"] > div {
+            background: rgba(7, 11, 20, 0.82) !important;
+            border: 1px solid rgba(148, 163, 184, 0.20) !important;
+            border-radius: 10px !important;
+            color: #F8FAFC !important;
+            transition: border-color 0.16s ease, box-shadow 0.16s ease;
+        }
+        [data-testid="stTextInput"] input:focus,
+        [data-baseweb="select"] > div:focus-within {
+            border-color: rgba(139, 92, 246, 0.65) !important;
+            box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.18) !important;
+        }
+
+        /* Expanders */
+        [data-testid="stExpander"] {
+            background: rgba(15, 23, 42, 0.50) !important;
+            border: 1px solid rgba(148, 163, 184, 0.14) !important;
+            border-radius: 12px !important;
+            overflow: hidden;
+        }
+        [data-testid="stExpander"] summary {
+            font-weight: 600;
+            color: #E2E8F0;
+        }
+        [data-testid="stExpander"] summary:hover {
+            color: #FFFFFF;
+        }
+
+        /* Code Blocks & DataFrames */
+        [data-testid="stCode"] pre {
+            background: rgba(7, 11, 20, 0.90) !important;
+            border: 1px solid rgba(148, 163, 184, 0.16) !important;
+            border-radius: 10px !important;
+            font-family: var(--font-mono) !important;
+        }
+        [data-testid="stDataFrame"] {
+            border: 1px solid rgba(148, 163, 184, 0.14);
+            border-radius: 12px;
+            overflow: hidden;
+        }
+
+        /* Conversation Turn Pill */
+        .turn-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            font-family: var(--font-mono);
+            font-size: 0.72rem;
+            font-weight: 600;
+            color: #C4B5FD;
+            background: rgba(139, 92, 246, 0.14);
+            border: 1px solid rgba(139, 92, 246, 0.28);
+            padding: 2px 9px;
+            border-radius: 999px;
+            margin-bottom: 6px;
+        }
+
+        /* Subtle Custom Scrollbar */
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #070B14;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(148, 163, 184, 0.24);
+            border-radius: 999px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: rgba(139, 92, 246, 0.50);
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _render_kpi_card(
+    label: str,
+    value: str,
+    subtext: str = "",
+    *,
+    accent: str = "violet",
+    icon_svg: str = _ICON_ACTIVITY,
+    tooltip: str = "",
+) -> None:
+    """Render a sleek Obsidian glassmorphic KPI card."""
+    safe_label = html.escape(label)
+    safe_value = html.escape(value)
+    safe_sub = html.escape(subtext)
+    safe_tip = html.escape(tooltip, quote=True)
+    sub_html = f'<div class="kpi-sub">{safe_sub}</div>' if safe_sub else ""
+    st.markdown(
+        f"""
+        <div class="kpi-card {accent}" title="{safe_tip}">
+            <div class="kpi-top">
+                <div class="kpi-label">{safe_label}</div>
+                <div class="kpi-icon">{icon_svg}</div>
+            </div>
+            <div class="kpi-value">{safe_value}</div>
+            {sub_html}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _style_plotly_fig(
+    fig: go.Figure,
+    *,
+    title: str | None = None,
+    height: int = 340,
+    show_legend: bool = True,
+    bar_radius: int = 6,
+) -> go.Figure:
+    """Apply unified dark observability theme to any Plotly figure."""
+    layout_kwargs: dict = {
+        "paper_bgcolor": "rgba(0,0,0,0)",
+        "plot_bgcolor": "rgba(0,0,0,0)",
+        "font": {"family": "Inter, -apple-system, sans-serif", "color": "#94A3B8", "size": 12},
+        "height": height,
+        "margin": {"l": 16, "r": 16, "t": 54 if title else 24, "b": 24},
+        "showlegend": show_legend,
+        "hoverlabel": {
+            "bgcolor": "#0F172A",
+            "bordercolor": "rgba(139, 92, 246, 0.45)",
+            "font": {
+                "color": "#F8FAFC",
+                "family": "JetBrains Mono, monospace",
+                "size": 12,
+            },
+        },
+        "xaxis": {
+            "showgrid": False,
+            "zeroline": False,
+            "linecolor": "rgba(148, 163, 184, 0.16)",
+            "tickfont": {"color": "#94A3B8", "size": 11},
+            "title_font": {"color": "#94A3B8", "size": 12},
+        },
+        "yaxis": {
+            "showgrid": True,
+            "gridcolor": "rgba(148, 163, 184, 0.08)",
+            "zeroline": False,
+            "linecolor": "rgba(148, 163, 184, 0.12)",
+            "tickfont": {"color": "#94A3B8", "size": 11},
+            "title_font": {"color": "#94A3B8", "size": 12},
+        },
+    }
+    if title:
+        layout_kwargs["title"] = {
+            "text": title,
+            "x": 0.0,
+            "xanchor": "left",
+            "y": 0.96,
+            "font": {"size": 15, "color": "#F8FAFC", "family": "Inter, sans-serif"},
+        }
+    if show_legend:
+        layout_kwargs["legend"] = {
+            "orientation": "h",
+            "yanchor": "bottom",
+            "y": 1.02,
+            "xanchor": "right",
+            "x": 1.0,
+            "bgcolor": "rgba(0,0,0,0)",
+            "font": {"color": "#CBD5E1", "size": 11},
+            "title_text": "",
+        }
+    if bar_radius > 0:
+        layout_kwargs["barcornerradius"] = bar_radius
+
+    fig.update_layout(**layout_kwargs)
+    return fig
 
 
 def _query_df(conn: psycopg.Connection, sql: str) -> pd.DataFrame:
@@ -99,25 +982,44 @@ def _gateway_headers() -> dict[str, str]:
 
 def _render_sidebar() -> None:
     with st.sidebar:
-        st.header("Guide & Controls")
-        if st.button("Refresh now", use_container_width=True):
+        st.markdown(
+            f"""
+            <div class="sidebar-brand">
+                {_BRAND_LOGO}
+                <div>
+                    <div class="sidebar-brand-title">SQL Analyst Gateway</div>
+                    <div class="sidebar-brand-sub">Control Center</div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        if st.button("Refresh now", use_container_width=True, type="primary"):
             st.cache_data.clear()
             st.rerun()
-        st.caption("Data auto-refreshes every 15 seconds.")
-        st.divider()
-        st.subheader("Quick Glossary")
         st.markdown(
             """
-- **Direct DB (0 LLM)**: Simple question answered straight from Postgres without calling Gemini (`$0`).
-- **Miss**: Called Gemini live (costs money).
-- **Exact hit**: Identical prompt served from cache (`$0`).
-- **Semantic hit**: Similar phrasing matched via vector similarity (`$0`).
-- **Question Cache hit**: Paraphrase skipped all LLM steps and re-ran SQL live (`$0`).
-- **Typical (p50)**: Half of calls finish faster than this.
-- **Slowest 5% (p95)**: Tail latency for slow calls.
-- **Judge score**: `0.0–1.0` agreement between cached and fresh Gemini replies (`1.0` = identical).
-"""
+            <div class="sidebar-sync-pill">
+                <span class="pulse-dot"></span>
+                <span>Auto-refreshes every 15s</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
+        st.markdown('<div class="sidebar-section-label">Quick Glossary</div>', unsafe_allow_html=True)
+        glossary_html = "".join(
+            f"""
+            <div class="glossary-card">
+                <div class="glossary-head">
+                    <span class="glossary-dot" style="background:{color};"></span>
+                    <span>{html.escape(term)}</span>
+                </div>
+                <div class="glossary-desc">{html.escape(desc)}</div>
+            </div>
+            """
+            for color, term, desc in _GLOSSARY_ITEMS
+        )
+        st.markdown(glossary_html, unsafe_allow_html=True)
 
 
 def _render_status_banner(
@@ -130,27 +1032,58 @@ def _render_status_banner(
     drift_count: int,
 ) -> None:
     if total_calls == 0:
-        st.info("No gateway calls yet. Ask a question in **Ask AI** or run evals.")
+        st.markdown(
+            """
+            <div class="status-ribbon neutral">
+                <div class="status-left">
+                    <span class="pulse-dot cyan"></span>
+                    <span>No gateway calls yet. Ask a question in <strong>Ask AI</strong>
+                    or run evals.</span>
+                </div>
+                <div class="status-chips">
+                    <span class="meta-chip">Status <strong>Standby</strong></span>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
         return
 
-    parts = [
-        (
-            f"**{total_calls:,} calls logged** · **{hits:,} served from cache ({hit_rate:.1f}%)**"
-            f" · **${dollars_saved:.4f} saved**"
-        )
+    chips = [
+        f'<span class="meta-chip">Calls <strong>{total_calls:,}</strong></span>',
+        f'<span class="meta-chip">Cached <strong>{hits:,} ({hit_rate:.1f}%)</strong></span>',
+        f'<span class="meta-chip">Saved <strong>${dollars_saved:.4f}</strong></span>',
     ]
     if eval_acc is not None:
-        parts.append(f"Eval accuracy: **{eval_acc:.1f}%**")
+        chips.append(f'<span class="meta-chip">Eval <strong>{eval_acc:.1f}%</strong></span>')
     if avg_score is not None:
-        parts.append(f"Judge agreement: **{avg_score:.2f}/1.00**")
+        chips.append(f'<span class="meta-chip">Judge <strong>{avg_score:.2f}/1.00</strong></span>')
 
-    summary = "  \n".join(parts)
     if drift_count > 0:
-        st.warning(f"Quality drift detected ({drift_count} flagged).\n\n{summary}")
+        variant = "warning"
+        dot_cls = "pulse-dot amber"
+        headline = f"Quality drift detected ({drift_count} flagged)."
     elif (eval_acc is None or eval_acc >= 90.0) and (avg_score is None or avg_score >= 0.8):
-        st.success(f"System healthy — caching is saving cost with no accuracy drop.\n\n{summary}")
+        variant = "healthy"
+        dot_cls = "pulse-dot"
+        headline = "System healthy — caching is saving cost with no accuracy drop."
     else:
-        st.info(summary)
+        variant = "neutral"
+        dot_cls = "pulse-dot cyan"
+        headline = "Gateway telemetry active — review accuracy and judge scores below."
+
+    st.markdown(
+        f"""
+        <div class="status-ribbon {variant}">
+            <div class="status-left">
+                <span class="{dot_cls}"></span>
+                <span>{html.escape(headline)}</span>
+            </div>
+            <div class="status-chips">{"".join(chips)}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def _cache_badge_for_result(res: dict) -> tuple[str, str]:
@@ -187,12 +1120,25 @@ def _render_result_visuals(data_payload: dict | None) -> None:
     df = pd.DataFrame(rows, columns=cols)
     masked_cols = data_payload.get("pii_masked_columns") or []
     if masked_cols:
-        st.info(f"PII masking applied to column(s): `{'`, `'.join(masked_cols)}`")
+        code_tags = ", ".join(f"<code>{html.escape(str(c))}</code>" for c in masked_cols)
+        st.markdown(
+            f'<div class="pii-pill">{_ICON_SHIELD} '
+            f"<span>PII masking applied to column(s): {code_tags}</span></div>",
+            unsafe_allow_html=True,
+        )
 
     spec = data_payload.get("chart_spec") or infer_chart_spec(df)
     if spec:
         if spec["kind"] == "kpi":
-            st.metric(spec["label"].replace("_", " ").title(), f"{spec['value']:,.2f}")
+            kpi_col, _ = st.columns([1, 2])
+            with kpi_col:
+                _render_kpi_card(
+                    spec["label"].replace("_", " ").title(),
+                    f"{spec['value']:,.2f}",
+                    "Query Result KPI",
+                    accent="cyan",
+                    icon_svg=_ICON_ACTIVITY,
+                )
         elif spec["kind"] == "line":
             plot_df = df.copy()
             plot_df[spec["y"]] = pd.to_numeric(plot_df[spec["y"]], errors="coerce")
@@ -203,8 +1149,10 @@ def _render_result_visuals(data_payload: dict | None) -> None:
                 markers=True,
                 color_discrete_sequence=["#06B6D4"],
             )
-            fig.update_layout(margin={"l": 10, "r": 10, "t": 20, "b": 10}, height=300)
-            st.plotly_chart(fig, use_container_width=True)
+            fig.update_traces(line={"width": 2.8}, marker={"size": 7})
+            _style_plotly_fig(fig, height=310, show_legend=False, bar_radius=0)
+            with st.container(border=True):
+                st.plotly_chart(fig, use_container_width=True, config=_PLOTLY_CONFIG)
         elif spec["kind"] == "bar":
             plot_df = df.copy()
             plot_df[spec["y"]] = pd.to_numeric(plot_df[spec["y"]], errors="coerce")
@@ -214,8 +1162,9 @@ def _render_result_visuals(data_payload: dict | None) -> None:
                 y=spec["y"],
                 color_discrete_sequence=["#8B5CF6"],
             )
-            fig.update_layout(margin={"l": 10, "r": 10, "t": 20, "b": 10}, height=300)
-            st.plotly_chart(fig, use_container_width=True)
+            _style_plotly_fig(fig, height=310, show_legend=False)
+            with st.container(border=True):
+                st.plotly_chart(fig, use_container_width=True, config=_PLOTLY_CONFIG)
 
     st.dataframe(df, use_container_width=True, hide_index=True)
     st.download_button(
@@ -227,44 +1176,62 @@ def _render_result_visuals(data_payload: dict | None) -> None:
 
 
 def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
-    st.caption(
-        "Ask plain-English analytics questions (including multi-turn follow-ups like "
-        "'Now filter to US only'). Requests route through the secured FastAPI gateway "
-        "with tenant-scoped caching, PII masking, and self-healing feedback."
+    st.markdown(
+        """
+        <div class="section-intro">
+            Ask plain-English analytics questions (including multi-turn follow-ups like
+            <em>"Now filter to US only"</em>). Requests route through the secured FastAPI gateway
+            with tenant-scoped caching, PII masking, and self-healing feedback.
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
     if "chat_session_id" not in st.session_state:
         st.session_state["chat_session_id"] = f"st-{uuid.uuid4().hex[:10]}"
     if "chat_turns" not in st.session_state:
         st.session_state["chat_turns"] = []
 
-    col_q, col_t, col_b, col_r = st.columns([4, 1, 1, 1])
-    with col_q:
-        question = st.text_input(
-            "Question",
-            placeholder="e.g., Top 5 customers by revenue on completed orders?",
-            label_visibility="collapsed",
-        )
-    with col_t:
-        tenant_id = st.selectbox("Tenant", ["default", "sales", "finance"], index=0)
-    with col_b:
-        bypass = st.toggle("Bypass cache", value=False)
-    with col_r:
-        if st.button("New chat", use_container_width=True):
-            old_sid = st.session_state["chat_session_id"]
-            try:
-                httpx.delete(
-                    f"{GATEWAY_URL}/sessions/{old_sid}",
-                    headers={**_gateway_headers(), "X-Tenant-Id": tenant_id},
-                    timeout=10,
-                )
-            except httpx.HTTPError:
-                pass
-            st.session_state["chat_session_id"] = f"st-{uuid.uuid4().hex[:10]}"
-            st.session_state["chat_turns"] = []
-            st.session_state.pop("last_ask", None)
-            st.rerun()
+    with st.container(border=True):
+        st.markdown('<div class="panel-eyebrow">Query Composer</div>', unsafe_allow_html=True)
+        col_q, col_t, col_b, col_r = st.columns([4.4, 1.2, 1.1, 1.1], vertical_alignment="bottom")
+        with col_q:
+            question = st.text_input(
+                "Question",
+                placeholder="e.g., Top 5 customers by revenue on completed orders?",
+                label_visibility="collapsed",
+            )
+        with col_t:
+            tenant_id = st.selectbox("Tenant", ["default", "sales", "finance"], index=0)
+        with col_b:
+            bypass = st.toggle("Bypass cache", value=False)
+        with col_r:
+            if st.button("New chat", use_container_width=True):
+                old_sid = st.session_state["chat_session_id"]
+                try:
+                    httpx.delete(
+                        f"{GATEWAY_URL}/sessions/{old_sid}",
+                        headers={**_gateway_headers(), "X-Tenant-Id": tenant_id},
+                        timeout=10,
+                    )
+                except httpx.HTTPError:
+                    pass
+                st.session_state["chat_session_id"] = f"st-{uuid.uuid4().hex[:10]}"
+                st.session_state["chat_turns"] = []
+                st.session_state.pop("last_ask", None)
+                st.rerun()
 
-    if st.button("Ask", type="primary"):
+        act_col, meta_col = st.columns([1.2, 5.8], vertical_alignment="center")
+        with act_col:
+            ask_clicked = st.button("Ask", type="primary", use_container_width=True)
+        with meta_col:
+            sid_safe = html.escape(str(st.session_state["chat_session_id"]))
+            st.markdown(
+                f'<div style="text-align:right;font-family:var(--font-mono);'
+                f'font-size:0.74rem;color:#64748B;">Session <code>{sid_safe}</code></div>',
+                unsafe_allow_html=True,
+            )
+
+    if ask_clicked:
         if not question.strip():
             st.warning("Enter a question first.")
         else:
@@ -302,63 +1269,106 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
     res = st.session_state.get("last_ask")
     if res:
         level, badge = _cache_badge_for_result(res)
-        ctx_tag = " · Follow-up context" if res.get("used_history") else ""
-        getattr(st, level)(
-            f"**{badge}{ctx_tag}** · Tenant: `{res.get('tenant_id', 'default')}` · "
-            f"Steps: **{res.get('steps', 0)}** · "
-            f"Cost: **${float(res.get('cost_usd', 0.0)):.6f}** · "
-            f"Latency: **{_fmt_latency(float(res.get('latency_ms', 0.0)))}**"
+        dot_cls = (
+            "pulse-dot"
+            if level == "success"
+            else ("pulse-dot cyan" if level == "info" else "pulse-dot amber")
         )
-        st.markdown(res.get("answer") or "_No answer returned._")
+        ctx_pill = (
+            '<span class="telemetry-pill-tag">Follow-up context</span>'
+            if res.get("used_history")
+            else ""
+        )
+        tenant_val = html.escape(str(res.get("tenant_id", "default")))
+        steps_val = int(res.get("steps", 0))
+        cost_val = f"${float(res.get('cost_usd', 0.0)):.6f}"
+        lat_val = _fmt_latency(float(res.get("latency_ms", 0.0)))
+
+        st.markdown(
+            f"""
+            <div class="telemetry-strip {level}">
+                <div class="telemetry-badge">
+                    <span class="{dot_cls}"></span>
+                    <span>{html.escape(badge)}</span>
+                    {ctx_pill}
+                </div>
+                <div class="status-chips">
+                    <span class="meta-chip">Tenant <strong>{tenant_val}</strong></span>
+                    <span class="meta-chip">Steps <strong>{steps_val}</strong></span>
+                    <span class="meta-chip">Cost <strong>{cost_val}</strong></span>
+                    <span class="meta-chip">Latency <strong>{lat_val}</strong></span>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        with st.container(border=True):
+            st.markdown('<div class="panel-eyebrow">Analyst Response</div>', unsafe_allow_html=True)
+            st.markdown(res.get("answer") or "_No answer returned._")
+
         _render_result_visuals(res.get("data"))
         sqls = res.get("sqls") or []
         last_sql = sqls[-1] if sqls else ""
         if last_sql:
+            st.markdown(
+                '<div class="panel-eyebrow" style="margin-top:14px;">Generated SQL</div>',
+                unsafe_allow_html=True,
+            )
             st.code(last_sql, language="sql")
 
-        st.divider()
-        comment = st.text_input("Optional feedback note", key="fb_note")
-        b_up, b_down, _spacer = st.columns([1, 1, 4])
-        cache_status = ",".join(str(s) for s in (res.get("cache_statuses") or []) if s)
-        for btn, rating, label in (
-            (b_up, "up", "Helpful (Pin SQL)"),
-            (b_down, "down", "Needs work (Evict Cache)"),
-        ):
-            with btn:
-                if st.button(label, key=f"fb_{rating}", use_container_width=True):
-                    try:
-                        fb_resp = httpx.post(
-                            f"{GATEWAY_URL}/feedback",
-                            headers=_gateway_headers(),
-                            json={
-                                "tenant_id": res.get("tenant_id", "default"),
-                                "question": res.get("_question", ""),
-                                "sql": last_sql,
-                                "answer": res.get("answer", ""),
-                                "rating": rating,
-                                "comment": comment,
-                                "cache_status": cache_status,
-                                "cache_scope": res.get("cache_scope", ""),
-                            },
-                            timeout=15,
-                        )
-                        if fb_resp.status_code == 200:
-                            fb_json = fb_resp.json()
-                            action = fb_json.get("cache_action", "none")
-                            if action == "evicted":
-                                st.warning(
-                                    f"Feedback saved · Evicted {fb_json.get('evicted_count', 0)} "
-                                    "cached entry(s) so future queries refresh live."
-                                )
-                            elif action == "pinned":
-                                st.success("Feedback saved · Verified SQL pinned to cache.")
+        with st.container(border=True):
+            st.markdown(
+                '<div class="panel-eyebrow">Quality Feedback & Cache Flywheel</div>',
+                unsafe_allow_html=True,
+            )
+            comment = st.text_input(
+                "Optional feedback note",
+                key="fb_note",
+                placeholder="Add a brief note about accuracy or formatting (optional)...",
+            )
+            b_up, b_down, _spacer = st.columns([1.3, 1.5, 3.2])
+            cache_status = ",".join(str(s) for s in (res.get("cache_statuses") or []) if s)
+            for btn, rating, label in (
+                (b_up, "up", "Helpful (Pin SQL)"),
+                (b_down, "down", "Needs work (Evict Cache)"),
+            ):
+                with btn:
+                    if st.button(label, key=f"fb_{rating}", use_container_width=True):
+                        try:
+                            fb_resp = httpx.post(
+                                f"{GATEWAY_URL}/feedback",
+                                headers=_gateway_headers(),
+                                json={
+                                    "tenant_id": res.get("tenant_id", "default"),
+                                    "question": res.get("_question", ""),
+                                    "sql": last_sql,
+                                    "answer": res.get("answer", ""),
+                                    "rating": rating,
+                                    "comment": comment,
+                                    "cache_status": cache_status,
+                                    "cache_scope": res.get("cache_scope", ""),
+                                },
+                                timeout=15,
+                            )
+                            if fb_resp.status_code == 200:
+                                fb_json = fb_resp.json()
+                                action = fb_json.get("cache_action", "none")
+                                if action == "evicted":
+                                    st.warning(
+                                        f"Feedback saved · Evicted "
+                                        f"{fb_json.get('evicted_count', 0)} "
+                                        "cached entry(s) so future queries refresh live."
+                                    )
+                                elif action == "pinned":
+                                    st.success("Feedback saved · Verified SQL pinned to cache.")
+                                else:
+                                    st.success("Feedback saved.")
+                                st.cache_data.clear()
                             else:
-                                st.success("Feedback saved.")
-                            st.cache_data.clear()
-                        else:
-                            st.error(f"Could not save feedback: HTTP {fb_resp.status_code}")
-                    except httpx.HTTPError as e:
-                        st.error(f"Feedback request failed: {e}")
+                                st.error(f"Could not save feedback: HTTP {fb_resp.status_code}")
+                        except httpx.HTTPError as e:
+                            st.error(f"Feedback request failed: {e}")
 
     if len(st.session_state.get("chat_turns", [])) > 1:
         with st.expander(
@@ -366,8 +1376,13 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
             f"session `{st.session_state['chat_session_id']}`)"
         ):
             for idx, turn in enumerate(st.session_state["chat_turns"], start=1):
-                st.markdown(f"**Turn {idx}:** {turn['question']}")
-                st.caption(f"Route: `{turn['route']}` · Follow-up: `{turn['used_history']}`")
+                route_safe = html.escape(str(turn["route"]))
+                st.markdown(
+                    f'<div class="turn-pill">Turn {idx} · {route_safe} · '
+                    f"Follow-up: {turn['used_history']}</div>",
+                    unsafe_allow_html=True,
+                )
+                st.markdown(f"**{turn['question']}**")
                 st.markdown(turn["answer"])
                 st.divider()
 
@@ -409,18 +1424,26 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
 
 
 def _render_cost_tab(calls_df: pd.DataFrame) -> None:
-    st.caption(
-        "Each request either calls Gemini live (**Miss**), reuses an identical prompt "
-        "(**Exact Cache**), or matches a paraphrase via pgvector (**Semantic Cache**)."
+    st.markdown(
+        """
+        <div class="section-intro">
+            Each request either calls Gemini live (<strong>Miss</strong>), reuses an identical
+            prompt (<strong>Exact Cache</strong>), or matches a paraphrase via pgvector
+            (<strong>Semantic Cache</strong>).
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
     if calls_df.empty:
         st.info("No gateway calls logged yet.")
         return
 
     tenants = sorted(calls_df["tenant_id"].dropna().astype(str).unique().tolist())
-    selected_tenant = st.selectbox(
-        "Filter by tenant", ["All tenants", *tenants], index=0, key="cost_tenant_filter"
-    )
+    filter_col, _spacer = st.columns([1.6, 4.4])
+    with filter_col:
+        selected_tenant = st.selectbox(
+            "Filter by tenant", ["All tenants", *tenants], index=0, key="cost_tenant_filter"
+        )
     scoped_df = (
         calls_df
         if selected_tenant == "All tenants"
@@ -451,11 +1474,12 @@ def _render_cost_tab(calls_df: pd.DataFrame) -> None:
             text_auto=True,
             color_discrete_map=_STATUS_COLORS,
             category_orders={"Result": ordered_labels},
-            title="Calls by Cache Result",
             labels={"count": "Number of Calls", "Result": ""},
         )
-        fig_hits.update_layout(showlegend=False, margin={"t": 50, "b": 30})
-        st.plotly_chart(fig_hits, use_container_width=True)
+        fig_hits.update_traces(textfont={"color": "#F8FAFC", "size": 12}, textposition="outside")
+        _style_plotly_fig(fig_hits, title="Calls by Cache Result", height=340, show_legend=False)
+        with st.container(border=True):
+            st.plotly_chart(fig_hits, use_container_width=True, config=_PLOTLY_CONFIG)
 
     with right:
         lat_rows = []
@@ -487,11 +1511,14 @@ def _render_cost_tab(calls_df: pd.DataFrame) -> None:
             text_auto=".0f",
             color_discrete_map={"Typical (p50)": "#06B6D4", "Slowest 5% (p95)": "#64748B"},
             category_orders={"Result": ordered_labels},
-            title="Response Time: Typical vs Slowest 5%",
             labels={"latency_ms": "Latency (ms)", "Result": ""},
         )
-        fig_lat.update_layout(legend_title_text="", margin={"t": 50, "b": 30})
-        st.plotly_chart(fig_lat, use_container_width=True)
+        fig_lat.update_traces(textfont={"color": "#E2E8F0", "size": 11}, textposition="outside")
+        _style_plotly_fig(
+            fig_lat, title="Response Time: Typical vs Slowest 5%", height=340, show_legend=True
+        )
+        with st.container(border=True):
+            st.plotly_chart(fig_lat, use_container_width=True, config=_PLOTLY_CONFIG)
 
     bd_rows = []
     for status in status_order:
@@ -519,15 +1546,17 @@ def _render_cost_tab(calls_df: pd.DataFrame) -> None:
             barmode="stack",
             color_discrete_map={
                 "Cache Lookup (ms)": "#06B6D4",
-                "Upstream LLM (ms)": "#64748B",
-                "Overhead (ms)": "#CBD5E1",
+                "Upstream LLM (ms)": "#8B5CF6",
+                "Overhead (ms)": "#475569",
             },
             category_orders={"Result": ordered_labels},
-            title="Average Latency Breakdown by Phase",
             labels={"ms": "Avg Latency (ms)", "Result": ""},
         )
-        fig_bd.update_layout(legend_title_text="", margin={"t": 50, "b": 30})
-        st.plotly_chart(fig_bd, use_container_width=True)
+        _style_plotly_fig(
+            fig_bd, title="Average Latency Breakdown by Phase", height=320, show_legend=True
+        )
+        with st.container(border=True):
+            st.plotly_chart(fig_bd, use_container_width=True, config=_PLOTLY_CONFIG)
 
     with st.expander("View recent gateway calls"):
         recent = scoped_df.sort_values("created_at", ascending=False).head(25).copy()
@@ -558,9 +1587,14 @@ def _render_cost_tab(calls_df: pd.DataFrame) -> None:
 
 
 def _render_accuracy_tab(eval_df: pd.DataFrame) -> None:
-    st.caption(
-        "Verifies that turning caching ON does not reduce SQL accuracy "
-        "(target: drop ≤ 2.0 percentage points)."
+    st.markdown(
+        """
+        <div class="section-intro">
+            Verifies that turning caching ON does not reduce SQL accuracy
+            (target: drop &le; 2.0 percentage points).
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
     if eval_df.empty:
         st.info("No eval runs recorded yet. Run `python -m evals.run_eval`.")
@@ -585,16 +1619,25 @@ def _render_accuracy_tab(eval_df: pd.DataFrame) -> None:
         off_acc = float(off_runs.iloc[-1]["accuracy_pct"])
         on_acc = float(on_runs.iloc[-1]["accuracy_pct"])
         drop = off_acc - on_acc
-        if drop <= 2.0:
-            st.success(
-                f"**PASS** — Latest Cache OFF: **{off_acc:.1f}%** vs Cache ON: **{on_acc:.1f}%** "
-                f"(drop: **{drop:.1f} pts**, target ≤ 2.0 pts)."
-            )
-        else:
-            st.error(
-                f"**FAIL** — Latest Cache OFF: **{off_acc:.1f}%** vs Cache ON: **{on_acc:.1f}%** "
-                f"(drop: **{drop:.1f} pts**, target ≤ 2.0 pts)."
-            )
+        passed = drop <= 2.0
+        cls = "pass" if passed else "fail"
+        tag = "PASS" if passed else "FAIL"
+        st.markdown(
+            f"""
+            <div class="verdict-banner {cls}">
+                <div class="status-left">
+                    <span class="verdict-tag">{tag}</span>
+                    <span>Latest Cache OFF vs Cache ON accuracy gate (target &le; 2.0 pts)</span>
+                </div>
+                <div class="status-chips">
+                    <span class="meta-chip">Cache OFF <strong>{off_acc:.1f}%</strong></span>
+                    <span class="meta-chip">Cache ON <strong>{on_acc:.1f}%</strong></span>
+                    <span class="meta-chip">Drop <strong>{drop:.1f} pts</strong></span>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
     fig_eval = px.bar(
         run_summary,
@@ -604,12 +1647,18 @@ def _render_accuracy_tab(eval_df: pd.DataFrame) -> None:
         barmode="group",
         text_auto=".1f",
         color_discrete_map=_CACHE_MODE_COLORS,
-        range_y=[0, 108],
-        title="SQL Accuracy (%) by Eval Run and Cache Mode",
+        range_y=[0, 112],
         labels={"run_id": "Run ID", "accuracy_pct": "Accuracy (%)", "cache_mode": "Cache"},
     )
-    fig_eval.update_layout(margin={"t": 50, "b": 30})
-    st.plotly_chart(fig_eval, use_container_width=True)
+    fig_eval.update_traces(textfont={"color": "#F8FAFC", "size": 11}, textposition="outside")
+    _style_plotly_fig(
+        fig_eval,
+        title="SQL Accuracy (%) by Eval Run and Cache Mode",
+        height=350,
+        show_legend=True,
+    )
+    with st.container(border=True):
+        st.plotly_chart(fig_eval, use_container_width=True, config=_PLOTLY_CONFIG)
 
     table = run_summary.copy()
     table["Median Latency"] = table["p50_latency_ms"].apply(lambda v: _fmt_latency(float(v)))
@@ -643,9 +1692,14 @@ def _render_accuracy_tab(eval_df: pd.DataFrame) -> None:
 
 
 def _render_quality_tab(judgments_df: pd.DataFrame) -> None:
-    st.caption(
-        "On a random sample of cache hits, the gateway re-asks Gemini in the background "
-        "and scores whether the cached answer still agrees with a fresh reply."
+    st.markdown(
+        """
+        <div class="section-intro">
+            On a random sample of cache hits, the gateway re-asks Gemini in the background
+            and scores whether the cached answer still agrees with a fresh reply.
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
     if judgments_df.empty:
         st.info("No sampled re-judgments recorded yet.")
@@ -654,11 +1708,42 @@ def _render_quality_tab(judgments_df: pd.DataFrame) -> None:
     checks_run = len(judgments_df)
     avg_score = float(judgments_df["score"].mean())
     verdict_counts = judgments_df["verdict"].value_counts()
+    eq_count = int(verdict_counts.get("equivalent", 0))
+    drift_flagged = int(verdict_counts.get("drift", 0))
+
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Checks Run", f"{checks_run:,}")
-    m2.metric("Average Score", f"{avg_score:.2f} / 1.00")
-    m3.metric("Equivalent", f"{int(verdict_counts.get('equivalent', 0)):,}")
-    m4.metric("Drift Flagged", f"{int(verdict_counts.get('drift', 0)):,}")
+    with m1:
+        _render_kpi_card(
+            "Checks Run",
+            f"{checks_run:,}",
+            "Sampled cache hits",
+            accent="violet",
+            icon_svg=_ICON_ACTIVITY,
+        )
+    with m2:
+        _render_kpi_card(
+            "Average Score",
+            f"{avg_score:.2f} / 1.00",
+            "Agreement with fresh LLM",
+            accent="cyan",
+            icon_svg=_ICON_CHECK,
+        )
+    with m3:
+        _render_kpi_card(
+            "Equivalent",
+            f"{eq_count:,}",
+            "Zero semantic drift",
+            accent="emerald",
+            icon_svg=_ICON_SHIELD,
+        )
+    with m4:
+        _render_kpi_card(
+            "Drift Flagged",
+            f"{drift_flagged:,}",
+            "Requires review" if drift_flagged > 0 else "No drift detected",
+            accent="rose" if drift_flagged > 0 else "indigo",
+            icon_svg=_ICON_ALERT,
+        )
 
     fig_drift = px.scatter(
         judgments_df,
@@ -667,13 +1752,25 @@ def _render_quality_tab(judgments_df: pd.DataFrame) -> None:
         color="verdict",
         color_discrete_map=_VERDICT_COLORS,
         range_y=[0, 1.08],
-        title="Agreement Score Over Time",
-        labels={"created_at": "Time", "score": "Agreement Score (0–1)", "verdict": "Verdict"},
+        labels={"created_at": "Time", "score": "Agreement Score (0-1)", "verdict": "Verdict"},
         hover_data=["call_id", "verdict"],
     )
-    fig_drift.update_traces(marker={"size": 12})
-    fig_drift.update_layout(margin={"t": 50, "b": 30})
-    st.plotly_chart(fig_drift, use_container_width=True)
+    fig_drift.update_traces(
+        marker={"size": 12, "line": {"width": 1.5, "color": "rgba(248, 250, 252, 0.35)"}}
+    )
+    fig_drift.add_hline(
+        y=0.8,
+        line_dash="dot",
+        line_color="rgba(148, 163, 184, 0.35)",
+        annotation_text="Healthy threshold (0.80)",
+        annotation_position="bottom right",
+        annotation_font={"color": "#94A3B8", "size": 11},
+    )
+    _style_plotly_fig(
+        fig_drift, title="Agreement Score Over Time", height=350, show_legend=True, bar_radius=0
+    )
+    with st.container(border=True):
+        st.plotly_chart(fig_drift, use_container_width=True, config=_PLOTLY_CONFIG)
 
     with st.expander("Inspect re-judge comparisons"):
         view = (
@@ -698,11 +1795,35 @@ def _render_quality_tab(judgments_df: pd.DataFrame) -> None:
 
 
 def main() -> None:
-    st.set_page_config(page_title="SQL Analyst Gateway", layout="wide")
+    st.set_page_config(
+        page_title="SQL Analyst Gateway",
+        page_icon="⚡",
+        layout="wide",
+        initial_sidebar_state="expanded",
+    )
+    _inject_custom_css()
     _render_sidebar()
 
-    st.title("SQL Analyst Gateway")
-    st.caption("Live overview of caching savings, speed, SQL accuracy, and answer quality.")
+    st.markdown(
+        f"""
+        <div class="hero-header">
+            <div class="hero-title-group">
+                <div class="hero-logo-box">{_BRAND_LOGO}</div>
+                <div>
+                    <h1 class="hero-title">SQL Analyst <span>Gateway</span></h1>
+                    <div class="hero-subtitle">
+                        Live overview of caching savings, speed, SQL accuracy, and answer quality.
+                    </div>
+                </div>
+            </div>
+            <div class="live-badge">
+                <span class="pulse-dot"></span>
+                <span>LIVE TELEMETRY · 15S SYNC</span>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     try:
         calls_df, judgments_df, eval_df, feedback_df = load_tables(DB_URL)
@@ -755,34 +1876,42 @@ def main() -> None:
     )
 
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric(
-        "LLM Avoided Rate",
-        f"{hit_rate:.1f}%",
-        delta=f"{hits} of {total_calls} avoided ({direct_calls} direct DB)",
-        delta_color="off",
-        help="Share of calls answered via Direct DB router or cache without calling Gemini.",
-    )
-    c2.metric(
-        "Money Saved",
-        f"${dollars_saved:.4f}",
-        delta=f"${total_spend:.4f} spent",
-        delta_color="off",
-        help="Estimated USD avoided by serving exact and semantic cache hits.",
-    )
-    c3.metric(
-        "Typical Response Speed",
-        _fmt_latency(p50),
-        delta=f"95% under {_fmt_latency(p95)}",
-        delta_color="off",
-        help="Median (p50) gateway call duration; p95 covers the slowest 5%.",
-    )
-    c4.metric(
-        "Eval Accuracy",
-        f"{eval_acc:.1f}%" if eval_acc is not None else "No runs",
-        delta=f"Judge: {avg_score:.2f} / 1.00" if avg_score is not None else "No judge samples",
-        delta_color="off",
-        help="Share of evaluated SQL questions matching the gold query results.",
-    )
+    with c1:
+        _render_kpi_card(
+            "LLM Avoided Rate",
+            f"{hit_rate:.1f}%",
+            f"{hits} of {total_calls} avoided ({direct_calls} direct DB)",
+            accent="violet",
+            icon_svg=_ICON_SHIELD,
+            tooltip="Share of calls answered via Direct DB router or cache without calling Gemini.",
+        )
+    with c2:
+        _render_kpi_card(
+            "Money Saved",
+            f"${dollars_saved:.4f}",
+            f"${total_spend:.4f} spent",
+            accent="emerald",
+            icon_svg=_ICON_DOLLAR,
+            tooltip="Estimated USD avoided by serving exact and semantic cache hits.",
+        )
+    with c3:
+        _render_kpi_card(
+            "Typical Response Speed",
+            _fmt_latency(p50),
+            f"95% under {_fmt_latency(p95)}",
+            accent="cyan",
+            icon_svg=_ICON_BOLT,
+            tooltip="Median (p50) gateway call duration; p95 covers the slowest 5%.",
+        )
+    with c4:
+        _render_kpi_card(
+            "Eval Accuracy",
+            f"{eval_acc:.1f}%" if eval_acc is not None else "No runs",
+            f"Judge: {avg_score:.2f} / 1.00" if avg_score is not None else "No judge samples",
+            accent="indigo",
+            icon_svg=_ICON_CHECK,
+            tooltip="Share of evaluated SQL questions matching the gold query results.",
+        )
 
     tab_ask, tab_cost, tab_accuracy, tab_quality = st.tabs(
         ["Ask AI", "Cost & Caching", "Accuracy (Cache OFF vs ON)", "Quality & Drift"]
