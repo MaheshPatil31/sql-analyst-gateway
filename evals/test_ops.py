@@ -290,6 +290,8 @@ def test_deployment_and_ci_configs_are_valid():
 
     render_cfg = yaml.safe_load((root / "render.yaml").read_text(encoding="utf-8"))
     assert render_cfg["services"][0]["healthCheckPath"] == "/healthz"
+    render_env = {e["key"]: e.get("value") for e in render_cfg["services"][0]["envVars"]}
+    assert render_env["EMBED_THREADS"] == "1"
 
     railway_cfg = tomllib.loads((root / "railway.toml").read_text(encoding="utf-8"))
     assert railway_cfg["deploy"]["healthcheckPath"] == "/healthz"
@@ -301,3 +303,102 @@ def test_deployment_and_ci_configs_are_valid():
         (root / ".github" / "workflows" / "eval.yml").read_text(encoding="utf-8")
     )
     assert "run-eval" in eval_cfg["jobs"]
+
+
+def test_gateway_lifespan_does_not_block_on_slow_embedder_warmup(monkeypatch):
+    import time
+
+    import gateway.main as gw_main
+
+    warmup_started = threading.Event()
+    warmup_release = threading.Event()
+
+    def _slow_warmup(_model: str) -> None:
+        warmup_started.set()
+        warmup_release.wait(timeout=5.0)
+
+    monkeypatch.setattr(gw_main, "warm_local_embedder", _slow_warmup)
+
+    settings = GatewaySettings(
+        upstream_base_url="https://mock.upstream/v1",
+        upstream_api_key="k",
+        gateway_api_key="",
+        rate_limit_rpm=0,
+        embed_mode="local",
+        embed_dim=384,
+        cache_prune_interval_seconds=0,
+        mount_mcp=False,
+    )
+    app = create_app(settings=settings, store=MemoryStore())
+    t0 = time.perf_counter()
+    try:
+        with TestClient(app) as client:
+            startup_s = time.perf_counter() - t0
+            assert startup_s < 1.5, f"lifespan blocked on warmup ({startup_s:.2f}s)"
+            resp = client.get("/healthz")
+            assert resp.status_code == 200
+            assert warmup_started.wait(timeout=2.0)
+    finally:
+        warmup_release.set()
+
+
+def test_resolve_embed_threads_env_parsing(monkeypatch):
+    from gateway.cache import _resolve_embed_threads
+
+    monkeypatch.delenv("EMBED_THREADS", raising=False)
+    assert _resolve_embed_threads() is None
+
+    monkeypatch.setenv("EMBED_THREADS", "1")
+    assert _resolve_embed_threads() == 1
+
+    monkeypatch.setenv("EMBED_THREADS", "0")
+    assert _resolve_embed_threads() is None
+
+    monkeypatch.setenv("EMBED_THREADS", "invalid")
+    assert _resolve_embed_threads() is None
+
+
+def test_dashboard_cold_start_retry_and_html_error_formatting():
+    from gateway.client import format_gateway_error, post_gateway_with_retry
+
+    html_502 = httpx.Response(
+        502,
+        headers={"content-type": "text/html; charset=utf-8"},
+        text=(
+            '<!DOCTYPE html><html><head><title>502</title>'
+            '<style>@font-face{font-family:"Roobert"}</style></head></html>'
+        ),
+    )
+    msg = format_gateway_error(html_502)
+    assert "HTTP 502" in msg
+    assert "<!DOCTYPE" not in msg
+    assert "Roobert" not in msg
+
+    json_401 = httpx.Response(
+        401,
+        headers={"content-type": "application/json"},
+        json={"error": {"message": "Invalid or missing bearer token."}},
+    )
+    assert "Invalid or missing bearer token." in format_gateway_error(json_401)
+
+    calls: list[int] = []
+    retries: list[tuple[int, int, str]] = []
+
+    def _flaky_post(*_args, **_kwargs):
+        calls.append(1)
+        if len(calls) < 3:
+            return html_502
+        return httpx.Response(200, json={"answer": "ok"})
+
+    resp = post_gateway_with_retry(
+        "https://example.onrender.com/ask",
+        headers={},
+        json_body={"question": "test"},
+        retry_delays=(0.01, 0.01, 0.01),
+        on_retry=lambda nxt, tot, why: retries.append((nxt, tot, why)),
+        post_fn=_flaky_post,
+        sleep_fn=lambda _s: None,
+    )
+    assert resp.status_code == 200
+    assert len(calls) == 3
+    assert retries == [(2, 4, "HTTP 502"), (3, 4, "HTTP 502")]

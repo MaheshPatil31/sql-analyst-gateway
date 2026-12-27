@@ -17,6 +17,8 @@ services:
         value: BAAI/bge-small-en-v1.5
       - key: EMBED_DIM
         value: "384"
+      - key: EMBED_THREADS
+        value: "1"
       - key: SEMANTIC_THRESHOLD
         value: "0.88"
       - key: QUESTION_SEMANTIC_THRESHOLD

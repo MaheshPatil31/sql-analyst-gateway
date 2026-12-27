@@ -20,6 +20,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from agent.charts import infer_chart_spec as _infer_chart_spec_raw
+from gateway.client import format_gateway_error, post_gateway_with_retry
 from gateway.pricing import estimate_cost
 
 load_dotenv()
@@ -1262,21 +1263,27 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
         if not question.strip():
             st.warning("Enter a question first.")
         else:
+            status_slot = st.empty()
             with st.spinner("Running SQL analyst agent..."):
                 try:
-                    resp = httpx.post(
+                    resp = post_gateway_with_retry(
                         f"{GATEWAY_URL}/ask",
                         headers=_gateway_headers(),
-                        json={
+                        json_body={
                             "question": question.strip(),
                             "tenant_id": tenant_id,
                             "bypass_cache": bypass,
                             "session_id": st.session_state["chat_session_id"],
                         },
                         timeout=120,
+                        on_retry=lambda nxt, tot, why: status_slot.info(
+                            f"Gateway is waking up from idle sleep ({why}) — "
+                            f"retrying automatically (attempt {nxt}/{tot})..."
+                        ),
                     )
+                    status_slot.empty()
                     if resp.status_code != 200:
-                        st.error(f"Gateway returned HTTP {resp.status_code}: {resp.text[:300]}")
+                        st.error(format_gateway_error(resp))
                     else:
                         data = resp.json()
                         data["_question"] = question.strip()
@@ -1291,6 +1298,7 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
                         )
                         st.cache_data.clear()
                 except httpx.HTTPError as e:
+                    status_slot.empty()
                     st.error(f"Could not reach gateway at {GATEWAY_URL}: {e}")
 
     res = st.session_state.get("last_ask")
@@ -1363,10 +1371,10 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
                 with btn:
                     if st.button(label, key=f"fb_{rating}", use_container_width=True):
                         try:
-                            fb_resp = httpx.post(
+                            fb_resp = post_gateway_with_retry(
                                 f"{GATEWAY_URL}/feedback",
                                 headers=_gateway_headers(),
-                                json={
+                                json_body={
                                     "tenant_id": res.get("tenant_id", "default"),
                                     "question": res.get("_question", ""),
                                     "sql": last_sql,
@@ -1376,7 +1384,8 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
                                     "cache_status": cache_status,
                                     "cache_scope": res.get("cache_scope", ""),
                                 },
-                                timeout=15,
+                                timeout=20,
+                                retry_delays=(4.0, 8.0),
                             )
                             if fb_resp.status_code == 200:
                                 fb_json = fb_resp.json()
@@ -1393,7 +1402,7 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
                                     st.success("Feedback saved.")
                                 st.cache_data.clear()
                             else:
-                                st.error(f"Could not save feedback: HTTP {fb_resp.status_code}")
+                                st.error(format_gateway_error(fb_resp))
                         except httpx.HTTPError as e:
                             st.error(f"Feedback request failed: {e}")
 

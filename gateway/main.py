@@ -143,10 +143,21 @@ def create_app(
         )
         if cfg.mcp_server_url:
             external_mcp_client = httpx.AsyncClient(headers=internal_headers, timeout=60)
-        if mcp_srv is not None and isinstance(backing_store, PostgresStore):
-            await asyncio.to_thread(warm_mcp_pool)
-        if cfg.embed_mode.strip().lower() == "local":
-            await asyncio.to_thread(warm_local_embedder, cfg.embed_model)
+        async def _startup_warmup() -> None:
+            if mcp_srv is not None and isinstance(backing_store, PostgresStore):
+                try:
+                    await asyncio.to_thread(warm_mcp_pool)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001 - best-effort warmup
+                    print(f"[gateway] mcp warmup skipped: {e}", file=sys.stderr)
+            if cfg.embed_mode.strip().lower() == "local":
+                try:
+                    await asyncio.to_thread(warm_local_embedder, cfg.embed_model)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001 - best-effort warmup
+                    print(f"[gateway] local embedder warmup skipped: {e}", file=sys.stderr)
 
         async def _prune_loop() -> None:
             while True:
@@ -173,6 +184,10 @@ def create_app(
                 except Exception as e:  # noqa: BLE001 - background refresh must never crash gateway
                     print(f"[gateway] rollup refresh failed: {e}", file=sys.stderr)
 
+        warmup_needed = (mcp_srv is not None and isinstance(backing_store, PostgresStore)) or (
+            cfg.embed_mode.strip().lower() == "local"
+        )
+        warmup_task = asyncio.create_task(_startup_warmup()) if warmup_needed else None
         prune_task = (
             asyncio.create_task(_prune_loop()) if cfg.cache_prune_interval_seconds > 0 else None
         )
@@ -188,7 +203,7 @@ def create_app(
             else:
                 yield
         finally:
-            for bg_task in (prune_task, rollup_task):
+            for bg_task in (warmup_task, prune_task, rollup_task):
                 if bg_task is not None:
                     bg_task.cancel()
                     with suppress(asyncio.CancelledError):

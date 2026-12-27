@@ -377,6 +377,18 @@ def resolve_local_embed_model(model: str | None = None) -> str:
     return candidate
 
 
+def _resolve_embed_threads() -> int | None:
+    """Return bounded ONNX thread count from EMBED_THREADS env var (None = runtime default)."""
+    raw = os.environ.get("EMBED_THREADS", "").strip()
+    if not raw:
+        return None
+    try:
+        val = int(raw)
+        return val if val > 0 else None
+    except ValueError:
+        return None
+
+
 def _get_local_embedder(model_name: str) -> Any:
     """Lazily load and cache a fastembed TextEmbedding ONNX instance."""
     resolved = resolve_local_embed_model(model_name)
@@ -390,7 +402,11 @@ def _get_local_embedder(model_name: str) -> Any:
             from fastembed import TextEmbedding
 
             cache_dir = os.environ.get("FASTEMBED_CACHE_PATH", "").strip() or None
-            embedder = TextEmbedding(model_name=resolved, cache_dir=cache_dir)
+            embedder = TextEmbedding(
+                model_name=resolved,
+                cache_dir=cache_dir,
+                threads=_resolve_embed_threads(),
+            )
             _LOCAL_EMBEDDERS[resolved] = embedder
     return embedder
 
