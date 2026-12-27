@@ -193,15 +193,16 @@ def test_bounded_ttl_cache_evicts_lru_and_respects_ttl():
     assert len(cache) == 2
 
     # Access k1 so k2 becomes least-recently-used
-    assert cache.get("k1") is not None
-    cache.set("k3", "v3", now=100.0)
+    assert cache.get("k1", ttl=10.0, now=105.0) is not None
+    cache.set("k3", "v3", now=105.0)
     assert len(cache) == 2
     assert "k1" in cache
     assert "k3" in cache
     assert "k2" not in cache
 
     # Expired entry returns None and is purged
-    assert cache.get("k1", ttl=0.001) is None
+    assert cache.get("k1", ttl=10.0, now=111.0) is None
+    assert "k1" not in cache
 
 
 def test_declarative_rollup_routing_and_agent_automatic_fallback():

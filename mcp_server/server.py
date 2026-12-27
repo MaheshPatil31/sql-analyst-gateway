@@ -53,13 +53,16 @@ class BoundedTTLCache:
         self._data: OrderedDict[str, tuple[float, str]] = OrderedDict()
         self._lock = threading.Lock()
 
-    def get(self, key: str, ttl: float | None = None) -> tuple[float, str] | None:
+    def get(
+        self, key: str, ttl: float | None = None, *, now: float | None = None
+    ) -> tuple[float, str] | None:
+        current = time.monotonic() if now is None else now
         with self._lock:
             entry = self._data.get(key)
             if entry is None:
                 return None
             ts, val = entry
-            if ttl is not None and (time.monotonic() - ts) >= ttl:
+            if ttl is not None and (current - ts) >= ttl:
                 self._data.pop(key, None)
                 return None
             self._data.move_to_end(key)
