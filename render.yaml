@@ -2,6 +2,7 @@ services:
   - type: web
     name: sql-analyst-gateway
     runtime: docker
+    plan: free
     dockerfilePath: ./Dockerfile
     healthCheckPath: /healthz
     autoDeploy: true
