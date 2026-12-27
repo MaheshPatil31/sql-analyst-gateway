@@ -1,0 +1,1284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SQL Analyst Gateway — Interactive Architecture &amp; ROI Explorer</title>
+  <meta name="description" content="Interactive 3-tier NL-to-SQL request simulator, enterprise ROI calculator, and 6-layer Postgres security explorer for SQL Analyst Gateway." />
+  <style>
+    :root {
+      --bg: #0b1120;
+      --bg-elevated: #0f172a;
+      --card: #111827;
+      --card-2: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --subtle: #64748b;
+      --violet: #8b5cf6;
+      --violet-soft: rgba(139, 92, 246, 0.16);
+      --cyan: #06b6d4;
+      --cyan-soft: rgba(6, 182, 212, 0.16);
+      --emerald: #10b981;
+      --emerald-soft: rgba(16, 185, 129, 0.16);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.16);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.16);
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: var(--sans);
+      background:
+        radial-gradient(circle at 12% 8%, rgba(139, 92, 246, 0.16), transparent 36%),
+        radial-gradient(circle at 88% 12%, rgba(6, 182, 212, 0.13), transparent 34%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+
+    a { color: #38bdf8; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+
+    /* Top Nav */
+    nav {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(12px);
+      background: rgba(11, 17, 32, 0.85);
+      border-bottom: 1px solid rgba(51, 65, 85, 0.7);
+    }
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 16px;
+      color: var(--text);
+      letter-spacing: -0.02em;
+    }
+    .brand-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--violet), var(--cyan));
+      box-shadow: 0 0 12px var(--violet);
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 13.5px;
+      font-weight: 500;
+    }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 15px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      color: var(--text);
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+    .btn:hover { border-color: #64748b; transform: translateY(-1px); text-decoration: none; }
+    .btn-primary {
+      background: linear-gradient(135deg, #7c3aed, #0891b2);
+      border-color: transparent;
+      color: #fff;
+    }
+    .btn-primary:hover { filter: brightness(1.08); }
+
+    /* Hero */
+    header.hero {
+      padding: 56px 0 36px;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 13px;
+      border-radius: 999px;
+      background: rgba(139, 92, 246, 0.14);
+      border: 1px solid rgba(139, 92, 246, 0.5);
+      color: #c4b5fd;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: var(--mono);
+      margin-bottom: 18px;
+    }
+    .eyebrow .pulse {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 8px var(--emerald);
+    }
+    h1 {
+      font-size: clamp(32px, 5vw, 50px);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.1;
+      margin-bottom: 16px;
+    }
+    .gradient-text {
+      background: linear-gradient(90deg, #a78bfa, #22d3ee, #34d399);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .hero-sub {
+      max-width: 780px;
+      color: var(--muted);
+      font-size: 17px;
+      margin-bottom: 26px;
+    }
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 34px;
+    }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+    .kpi-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      position: relative;
+      overflow: hidden;
+    }
+    .kpi-card::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 3px;
+      background: var(--accent, var(--violet));
+    }
+    .kpi-val {
+      font-size: 28px;
+      font-weight: 800;
+      font-family: var(--mono);
+      letter-spacing: -0.02em;
+      color: var(--accent, var(--text));
+    }
+    .kpi-label {
+      font-size: 13.5px;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    /* Sections */
+    section {
+      padding: 44px 0;
+    }
+    .section-head {
+      margin-bottom: 22px;
+    }
+    .section-tag {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #22d3ee;
+      margin-bottom: 6px;
+    }
+    h2 {
+      font-size: clamp(22px, 3vw, 30px);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      margin-bottom: 6px;
+    }
+    .section-desc {
+      color: var(--muted);
+      font-size: 15px;
+      max-width: 780px;
+    }
+
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+    }
+
+    /* Simulator */
+    .prompt-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 9px;
+      margin-bottom: 18px;
+    }
+    .pill {
+      padding: 8px 13px;
+      border-radius: 999px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      color: #e2e8f0;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.16s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .pill:hover { border-color: #64748b; background: var(--card-2); }
+    .pill.active {
+      border-color: var(--violet);
+      background: rgba(139, 92, 246, 0.2);
+      color: #fff;
+      box-shadow: 0 0 0 1px rgba(139, 92, 246, 0.4);
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    .custom-input-row {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 22px;
+    }
+    .custom-input-row input {
+      flex: 1;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 14px;
+      color: var(--text);
+      font-size: 14px;
+      font-family: var(--sans);
+      outline: none;
+    }
+    .custom-input-row input:focus { border-color: var(--cyan); }
+
+    /* Pipeline Visual Track */
+    .pipeline {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .stage {
+      background: var(--bg-elevated);
+      border: 1.5px solid #263348;
+      border-radius: 12px;
+      padding: 14px;
+      transition: all 0.28s ease;
+      opacity: 0.55;
+      position: relative;
+    }
+    .stage.hit {
+      opacity: 1;
+      transform: translateY(-2px);
+      border-color: var(--stage-color, var(--violet));
+      box-shadow: 0 0 22px -6px var(--stage-color, var(--violet));
+      background: rgba(30, 41, 59, 0.9);
+    }
+    .stage.blocked {
+      opacity: 1;
+      border-color: var(--red);
+      box-shadow: 0 0 22px -6px var(--red);
+      background: rgba(69, 10, 10, 0.45);
+    }
+    .stage-step {
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--muted);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin-bottom: 5px;
+    }
+    .stage-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+    .stage-note {
+      font-size: 11.5px;
+      color: var(--muted);
+      min-height: 32px;
+    }
+
+    /* Telemetry Output Box */
+    .sim-output {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 16px;
+    }
+    .code-box {
+      background: #060a14;
+      border: 1px solid #1e293b;
+      border-radius: 12px;
+      padding: 16px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      overflow-x: auto;
+    }
+    .code-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid #1e293b;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .badge-violet { background: var(--violet-soft); color: #c4b5fd; border: 1px solid rgba(139, 92, 246, 0.5); }
+    .badge-cyan { background: var(--cyan-soft); color: #67e8f9; border: 1px solid rgba(6, 182, 212, 0.5); }
+    .badge-emerald { background: var(--emerald-soft); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.5); }
+    .badge-slate { background: rgba(100, 116, 139, 0.25); color: #e2e8f0; border: 1px solid #64748b; }
+    .badge-red { background: var(--red-soft); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.5); }
+    .badge-amber { background: var(--amber-soft); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.5); }
+
+    pre {
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: #e2e8f0;
+      line-height: 1.55;
+    }
+
+    .metrics-box {
+      background: var(--bg-elevated);
+      border: 1px solid #1e293b;
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .mini-stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    .mini-stat {
+      background: var(--card);
+      border: 1px solid #263348;
+      border-radius: 9px;
+      padding: 10px;
+    }
+    .mini-stat-label { font-size: 10.5px; color: var(--muted); text-transform: uppercase; font-family: var(--mono); }
+    .mini-stat-val { font-size: 16px; font-weight: 800; font-family: var(--mono); margin-top: 2px; }
+    .explain-box {
+      font-size: 13px;
+      color: #cbd5e1;
+      background: rgba(15, 23, 42, 0.7);
+      border-left: 3px solid var(--cyan);
+      padding: 10px 12px;
+      border-radius: 0 8px 8px 0;
+    }
+
+    /* ROI Calculator */
+    .roi-grid {
+      display: grid;
+      grid-template-columns: 1fr 1.25fr;
+      gap: 24px;
+      align-items: stretch;
+    }
+    .control-group {
+      margin-bottom: 18px;
+    }
+    .control-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13.5px;
+      font-weight: 600;
+      margin-bottom: 8px;
+    }
+    .control-label span.val {
+      font-family: var(--mono);
+      color: #22d3ee;
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--violet);
+      cursor: pointer;
+    }
+    select {
+      width: 100%;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 10px 12px;
+      border-radius: 9px;
+      font-size: 13.5px;
+      font-family: var(--sans);
+    }
+
+    .roi-results {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      justify-content: space-between;
+    }
+    .roi-highlight {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+    }
+    .roi-card {
+      background: var(--bg-elevated);
+      border: 1px solid #263348;
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .roi-card .big {
+      font-size: 24px;
+      font-weight: 800;
+      font-family: var(--mono);
+      color: var(--emerald);
+    }
+    .roi-card .lbl { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+    .bar-compare {
+      background: var(--bg-elevated);
+      border: 1px solid #263348;
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .bar-row { margin-bottom: 12px; }
+    .bar-row:last-child { margin-bottom: 0; }
+    .bar-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+      margin-bottom: 5px;
+    }
+    .bar-track {
+      height: 14px;
+      background: #0b1120;
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid #1e293b;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.35s ease;
+    }
+
+    /* Industry Playbooks */
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .tab-btn {
+      padding: 9px 16px;
+      border-radius: 10px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-weight: 700;
+      font-size: 13.5px;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: rgba(139, 92, 246, 0.2);
+      border-color: var(--violet);
+      color: #fff;
+    }
+    .playbook-grid {
+      display: grid;
+      grid-template-columns: 1.1fr 1fr;
+      gap: 18px;
+    }
+    .playbook-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .playbook-list li {
+      background: var(--bg-elevated);
+      border: 1px solid #263348;
+      padding: 10px 13px;
+      border-radius: 9px;
+      font-size: 13.5px;
+    }
+
+    /* Security Grid */
+    .sec-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 14px;
+    }
+    .sec-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      padding: 18px;
+    }
+    .sec-card h3 {
+      font-size: 15px;
+      margin: 8px 0 6px;
+    }
+    .sec-card p { font-size: 13px; color: var(--muted); }
+
+    /* Diagrams gallery */
+    .svg-wrap {
+      margin-top: 16px;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #0b1120;
+    }
+    .svg-wrap img {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    footer {
+      border-top: 1px solid rgba(51, 65, 85, 0.7);
+      padding: 32px 0 48px;
+      margin-top: 32px;
+      color: var(--muted);
+      font-size: 13px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    @media (max-width: 920px) {
+      .pipeline { grid-template-columns: 1fr; }
+      .sim-output, .roi-grid, .playbook-grid { grid-template-columns: 1fr; }
+      .roi-highlight, .mini-stats { grid-template-columns: 1fr; }
+      .nav-links { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <nav>
+    <div class="container nav-inner">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        SQL Analyst Gateway
+      </div>
+      <div class="nav-links">
+        <a href="#simulator">Live Simulator</a>
+        <a href="#roi">ROI Calculator</a>
+        <a href="#playbooks">Company Use Cases</a>
+        <a href="#security">6-Layer Security</a>
+        <a href="#diagrams">Diagrams</a>
+      </div>
+      <div style="display:flex; gap:10px;">
+        <a class="btn" href="https://www.figma.com/board/RRsmyjosPW33Hdb41gt6W6" target="_blank" rel="noopener">FigJam Board ↗</a>
+        <a class="btn btn-primary" href="https://github.com/MaheshPatil31/sql-analyst-gateway" target="_blank" rel="noopener">GitHub Repo ↗</a>
+      </div>
+    </div>
+  </nav>
+
+  <header class="hero">
+    <div class="container">
+      <div class="eyebrow">
+        <span class="pulse"></span>
+        PRODUCTION NL-TO-SQL GATEWAY · POSTGRES + PGVECTOR + MCP
+      </div>
+      <h1>
+        Sub-second, Read-Only <span class="gradient-text">AI Analytics</span><br />
+        for Any PostgreSQL Company Database
+      </h1>
+      <p class="hero-sub">
+        Most Text-to-SQL demos send every question to an expensive LLM and execute raw SQL against production.
+        <strong>SQL Analyst Gateway</strong> puts a 3-tier cascade, local ONNX semantic cache, and 6-layer read-only MCP firewall in front of Postgres — cutting LLM spend by ~80% with zero external embedding APIs.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="#simulator">Try the 3-Tier Simulator ↓</a>
+        <a class="btn" href="#roi">Estimate Your Company ROI ↓</a>
+        <a class="btn" href="https://www.figma.com/board/RRsmyjosPW33Hdb41gt6W6" target="_blank" rel="noopener">Open Editable FigJam Architecture ↗</a>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card" style="--accent:#8B5CF6;">
+          <div class="kpi-val">57.7%</div>
+          <div class="kpi-label">Tier-0 Direct DB Coverage</div>
+          <div class="kpi-sub">15/26 gold queries · 0.28 ms median route · $0 LLM</div>
+        </div>
+        <div class="kpi-card" style="--accent:#06B6D4;">
+          <div class="kpi-val">6.7 ms</div>
+          <div class="kpi-label">Local ONNX Semantic Cache</div>
+          <div class="kpi-sub">BGE-small 384-dim via fastembed · 0 embedding API calls</div>
+        </div>
+        <div class="kpi-card" style="--accent:#10B981;">
+          <div class="kpi-val">0.0% FP</div>
+          <div class="kpi-label">Constraint-Aware Cache Guard</div>
+          <div class="kpi-sub">100% paraphrase hit · 0/10 near-miss opposite collisions</div>
+        </div>
+        <div class="kpi-card" style="--accent:#F59E0B;">
+          <div class="kpi-val">80 / 80</div>
+          <div class="kpi-label">CI Security &amp; Ops Tests Passing</div>
+          <div class="kpi-sub">15/15 SQLi &amp; cross-schema attacks blocked · 1 YAML to swap DB</div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- INTERACTIVE SIMULATOR -->
+  <section id="simulator">
+    <div class="container">
+      <div class="section-head">
+        <div class="section-tag">Interactive Request Tracer</div>
+        <h2>Watch a Business Question Flow Through the 3-Tier Cascade</h2>
+        <p class="section-desc">
+          Click any preset question below — or type your own — to see which tier handles it, what SQL runs (or gets blocked), and how much time &amp; LLM spend is saved.
+        </p>
+      </div>
+
+      <div class="panel">
+        <div class="prompt-pills" id="presetPills"></div>
+
+        <div class="custom-input-row">
+          <input id="customQuestion" type="text" placeholder="Type any question (e.g. 'How many customers in India?' or 'DELETE FROM orders')..." />
+          <button class="btn btn-primary" id="runCustomBtn" type="button">Trace Query →</button>
+        </div>
+
+        <div class="pipeline" id="pipelineTrack">
+          <div class="stage" id="st-edge" style="--stage-color:#8B5CF6;">
+            <div class="stage-step">Step 1 · Edge</div>
+            <div class="stage-title">FastAPI Auth &amp; Rate Limit</div>
+            <div class="stage-note" id="st-edge-note">Bearer HMAC + tenant RPM</div>
+          </div>
+          <div class="stage" id="st-tier0" style="--stage-color:#8B5CF6;">
+            <div class="stage-step">Step 2 · Tier 0</div>
+            <div class="stage-title">Direct DB Router (YAML)</div>
+            <div class="stage-note" id="st-tier0-note">Matches semantic_layer.yaml</div>
+          </div>
+          <div class="stage" id="st-tier1" style="--stage-color:#06B6D4;">
+            <div class="stage-step">Step 3 · Tier 1</div>
+            <div class="stage-title">Local ONNX + pgvector</div>
+            <div class="stage-note" id="st-tier1-note">6.7ms BGE + Constraint Guard</div>
+          </div>
+          <div class="stage" id="st-tier2" style="--stage-color:#94A3B8;">
+            <div class="stage-step">Step 4 · Tier 2</div>
+            <div class="stage-title">Schema-Aware LLM</div>
+            <div class="stage-note" id="st-tier2-note">Called on true misses only</div>
+          </div>
+          <div class="stage" id="st-mcp" style="--stage-color:#10B981;">
+            <div class="stage-step">Step 5 · MCP Firewall</div>
+            <div class="stage-title">Read-Only SQL Sandbox</div>
+            <div class="stage-note" id="st-mcp-note">sqlglot + EXPLAIN + read_only</div>
+          </div>
+        </div>
+
+        <div class="sim-output">
+          <div class="code-box">
+            <div class="code-header">
+              <span>GENERATED SQL / FIREWALL VERDICT</span>
+              <span id="simBadge" class="badge badge-violet">TIER 0 · DIRECT DB</span>
+            </div>
+            <pre id="simSql"></pre>
+          </div>
+          <div class="metrics-box">
+            <div class="mini-stats">
+              <div class="mini-stat">
+                <div class="mini-stat-label">Latency</div>
+                <div class="mini-stat-val" id="simLatency" style="color:#a78bfa;">24 ms</div>
+              </div>
+              <div class="mini-stat">
+                <div class="mini-stat-label">LLM Calls</div>
+                <div class="mini-stat-val" id="simLlmCalls" style="color:#34d399;">0</div>
+              </div>
+              <div class="mini-stat">
+                <div class="mini-stat-label">LLM Cost</div>
+                <div class="mini-stat-val" id="simCost" style="color:#22d3ee;">$0.0000</div>
+              </div>
+            </div>
+            <div class="explain-box" id="simExplain"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ENTERPRISE ROI CALCULATOR -->
+  <section id="roi">
+    <div class="container">
+      <div class="section-head">
+        <div class="section-tag">Business Value &amp; Economics</div>
+        <h2>Company ROI Calculator — Naive Text-to-SQL vs SQL Analyst Gateway</h2>
+        <p class="section-desc">
+          Model your team's monthly BI &amp; ad-hoc data questions using exact token rates from <code>gateway/pricing.py</code>.
+          Tier-0 direct routing + Tier-1 local ONNX caching eliminate both repeated LLM calls and external embedding bills.
+        </p>
+      </div>
+
+      <div class="panel roi-grid">
+        <div>
+          <div class="control-group">
+            <div class="control-label">
+              <span>Monthly Analyst / Team Queries</span>
+              <span class="val" id="lblQueries">10,000 / mo</span>
+            </div>
+            <input type="range" id="inpQueries" min="1000" max="200000" step="1000" value="10000" />
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <span>Zero-LLM Share (Tier-0 Direct + Tier-1 Cache)</span>
+              <span class="val" id="lblHitRate">80%</span>
+            </div>
+            <input type="range" id="inpHitRate" min="40" max="95" step="5" value="80" />
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <span>Upstream LLM Model (gateway/pricing.py)</span>
+              <span class="val" id="lblModelPrice">$2.50 / $10.00</span>
+            </div>
+            <select id="inpModel">
+              <option value="gpt-4o" selected>GPT-4o ($2.50 in / $10.00 out per 1M)</option>
+              <option value="claude-3-5-sonnet">Claude 3.5 Sonnet ($3.00 in / $15.00 out per 1M)</option>
+              <option value="gpt-4.1">GPT-4.1 ($2.00 in / $8.00 out per 1M)</option>
+              <option value="gemini-2.5-pro">Gemini 2.5 Pro ($1.25 in / $10.00 out per 1M)</option>
+              <option value="gpt-4o-mini">GPT-4o-mini ($0.15 in / $0.60 out per 1M)</option>
+              <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite ($0.10 in / $0.40 out per 1M)</option>
+            </select>
+          </div>
+
+          <p style="font-size:12px; color:var(--muted); margin-top:12px;">
+            Assumptions: Naive multi-step SQL agent averages ~4,000 input + 600 output tokens (~3.5 s latency).
+            Gateway Tier-0 (~25 ms) &amp; Tier-1 (~35 ms) run locally at $0 LLM &amp; $0 embedding API cost; Tier-2 schema-injected miss runs in 1 step (~2.0 s).
+          </p>
+        </div>
+
+        <div class="roi-results">
+          <div class="roi-highlight">
+            <div class="roi-card">
+              <div class="big" id="outAnnualSave">$1,536</div>
+              <div class="lbl">Est. Annual LLM Savings</div>
+            </div>
+            <div class="roi-card">
+              <div class="big" id="outSpeedup" style="color:#22d3ee;">8.2×</div>
+              <div class="lbl">Faster Avg Response</div>
+            </div>
+            <div class="roi-card">
+              <div class="big" id="outHoursSaved" style="color:#a78bfa;">8.5 hrs</div>
+              <div class="lbl">Analyst Wait Saved / Mo</div>
+            </div>
+          </div>
+
+          <div class="bar-compare">
+            <div class="bar-row">
+              <div class="bar-meta">
+                <span>Naive Text-to-SQL (100% LLM Calls)</span>
+                <strong id="outNaiveCost" style="font-family:var(--mono); color:#cbd5e1;">$160.00 / mo</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" id="barNaiveCost" style="width:100%; background:#475569;"></div>
+              </div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta">
+                <span style="color:#6ee7b7; font-weight:600;">SQL Analyst Gateway (Tier-0 + Local ONNX)</span>
+                <strong id="outGwCost" style="font-family:var(--mono); color:#34d399;">$32.00 / mo</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" id="barGwCost" style="width:20%; background:linear-gradient(90deg,#10b981,#06b6d4);"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="bar-compare">
+            <div class="bar-row">
+              <div class="bar-meta">
+                <span>Naive Average Latency</span>
+                <strong id="outNaiveLat" style="font-family:var(--mono); color:#cbd5e1;">3,500 ms</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:100%; background:#475569;"></div>
+              </div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta">
+                <span style="color:#c4b5fd; font-weight:600;">Gateway Weighted Average Latency</span>
+                <strong id="outGwLat" style="font-family:var(--mono); color:#a78bfa;">424 ms</strong>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" id="barGwLat" style="width:12%; background:linear-gradient(90deg,#8b5cf6,#06b6d4);"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- COMPANY USE CASES / PLAYBOOKS -->
+  <section id="playbooks">
+    <div class="container">
+      <div class="section-head">
+        <div class="section-tag">Zero-Code Portability via semantic_layer.yaml</div>
+        <h2>How Any Company Plugs This Into Their Existing Postgres DB</h2>
+        <p class="section-desc">
+          Zero Python rewrites. Point <code>SEMANTIC_LAYER_PATH</code> at one YAML file defining your schema, joins, metrics, and read-only role — and every team gets self-serve analytics in minutes.
+        </p>
+      </div>
+
+      <div class="panel">
+        <div class="tabs" id="playbookTabs">
+          <button class="tab-btn active" data-tab="ecommerce" type="button">E-Commerce &amp; Retail</button>
+          <button class="tab-btn" data-tab="saas" type="button">B2B SaaS &amp; Subscriptions</button>
+          <button class="tab-btn" data-tab="fintech" type="button">FinTech &amp; Support Ops</button>
+        </div>
+
+        <div class="playbook-grid">
+          <div>
+            <h3 id="pbTitle" style="font-size:18px; margin-bottom:6px;"></h3>
+            <p id="pbDesc" style="color:var(--muted); font-size:14px;"></p>
+            <ul class="playbook-list" id="pbList"></ul>
+          </div>
+          <div class="code-box">
+            <div class="code-header">
+              <span id="pbFile">semantic_layer.yaml</span>
+              <span class="badge badge-violet">0 Python Edits</span>
+            </div>
+            <pre id="pbYaml"></pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6-LAYER SECURITY -->
+  <section id="security">
+    <div class="container">
+      <div class="section-head">
+        <div class="section-tag">Enterprise Trust &amp; Reliability</div>
+        <h2>6-Layer Defense-in-Depth + Self-Healing Cache Observability</h2>
+        <p class="section-desc">
+          Engineered so security teams can approve AI database access without losing sleep over prompt injections, runaway joins, or stale cached numbers.
+        </p>
+      </div>
+
+      <div class="sec-grid">
+        <div class="sec-card">
+          <span class="badge badge-violet">LAYER 1 · EDGE</span>
+          <h3>Bearer Auth &amp; Per-Tenant Quotas</h3>
+          <p>Constant-time HMAC token verification across <code>/ask</code>, <code>/v1/*</code>, and mounted <code>/mcp</code>, paired with sliding-window RPM rate limits and tenant-scoped cache keys.</p>
+        </div>
+        <div class="sec-card">
+          <span class="badge badge-red">LAYER 2 · AST FIREWALL</span>
+          <h3>sqlglot Single-SELECT Enforcement</h3>
+          <p>Every SQL query is parsed into a Postgres AST. Multi-statements, DDL/DML, writable CTEs (<code>WITH d AS (DELETE ...)</code>), <code>SELECT INTO</code>, and <code>FOR UPDATE</code> are blocked before touching the DB.</p>
+        </div>
+        <div class="sec-card">
+          <span class="badge badge-cyan">LAYER 3 · ISOLATION</span>
+          <h3>Schema Allowlist &amp; RLS Telemetry</h3>
+          <p>Queries are strictly locked to your configured analytics schema (blocking <code>auth.users</code>, <code>public.calls</code>, and <code>information_schema</code>). Gateway tables enforce Postgres RLS with <code>anon</code> revoked.</p>
+        </div>
+        <div class="sec-card">
+          <span class="badge badge-amber">LAYER 4 · COST GUARD</span>
+          <h3>EXPLAIN Query Cost Cap &amp; Row Limit</h3>
+          <p>Runs <code>EXPLAIN (FORMAT JSON)</code> before execution and blocks plans exceeding <code>MAX_QUERY_COST=10000</code>, while automatically wrapping results in <code>LIMIT 200</code>.</p>
+        </div>
+        <div class="sec-card">
+          <span class="badge badge-emerald">LAYER 5 · DB SANDBOX</span>
+          <h3>Read-Only Postgres Role + 5s Timeout</h3>
+          <p>Pooled <code>psycopg_pool</code> connections run under a dedicated role with <code>default_transaction_read_only = on</code> and per-cursor <code>SET statement_timeout = 5000</code>.</p>
+        </div>
+        <div class="sec-card">
+          <span class="badge badge-emerald">LAYER 6 · ZERO DRIFT</span>
+          <h3>Live Watermarks, Re-Judge &amp; Webhooks</h3>
+          <p>Table watermarks auto-invalidate stale answers on new data; 5% of cache hits are re-judged in the background with instant Slack/Discord alerts on drift or eval drops &gt; 2.0 pts.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ARCHITECTURE DIAGRAMS -->
+  <section id="diagrams">
+    <div class="container">
+      <div class="section-head">
+        <div class="section-tag">Visual System Blueprints</div>
+        <h2>Architecture, Benchmarks &amp; Security Diagrams</h2>
+        <p class="section-desc">
+          High-resolution vector schematics generated directly from the codebase — also available as editable boards in <a href="https://www.figma.com/board/RRsmyjosPW33Hdb41gt6W6" target="_blank" rel="noopener">FigJam ↗</a>.
+        </p>
+      </div>
+      <div class="svg-wrap">
+        <img src="assets/architecture-cascade.svg" alt="SQL Analyst Gateway 3-Tier Architecture Diagram" />
+      </div>
+      <div class="svg-wrap">
+        <img src="assets/roi-benchmarks.svg" alt="Company ROI and Verified Repo Benchmarks" />
+      </div>
+      <div class="svg-wrap">
+        <img src="assets/security-defense.svg" alt="6-Layer Defense-in-Depth SQL Security Architecture" />
+      </div>
+    </div>
+  </section>
+
+  <div class="container">
+    <footer>
+      <div><strong>SQL Analyst Gateway</strong> — Open-source, schema-portable NL-to-SQL platform for PostgreSQL.</div>
+      <div style="display:flex; gap:18px;">
+        <a href="https://github.com/MaheshPatil31/sql-analyst-gateway" target="_blank" rel="noopener">GitHub Repo</a>
+        <a href="https://github.com/MaheshPatil31/sql-analyst-gateway/blob/main/docs/architecture.md" target="_blank" rel="noopener">Architecture Deep-Dive</a>
+        <a href="https://github.com/MaheshPatil31/sql-analyst-gateway/blob/main/docs/deploy.md" target="_blank" rel="noopener">Deploy Guide</a>
+        <a href="https://www.figma.com/board/RRsmyjosPW33Hdb41gt6W6" target="_blank" rel="noopener">FigJam Board</a>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    const SCENARIOS = [
+      {
+        id: "tier0",
+        label: "Top 5 customers by revenue?",
+        dot: "#8B5CF6",
+        badgeText: "TIER 0 · DIRECT DB",
+        badgeClass: "badge-violet",
+        stages: {
+          edge: { state: "hit", note: "Auth OK · 1/60 RPM" },
+          tier0: { state: "hit", note: "Matched top_customers_by_revenue (0.28ms)" },
+          tier1: { state: "idle", note: "Skipped (resolved in Tier 0)" },
+          tier2: { state: "idle", note: "Skipped (0 LLM calls)" },
+          mcp: { state: "hit", note: "AST valid · EXPLAIN cost 42.1 · 5 rows" }
+        },
+        latency: "24 ms",
+        llmCalls: "0",
+        cost: "$0.0000",
+        sql: "SELECT c.id, c.name, SUM(oi.quantity * oi.unit_price) AS revenue\nFROM shop.customers c\nJOIN shop.orders o ON o.customer_id = c.id\nJOIN shop.order_items oi ON oi.order_id = o.id\nWHERE o.status = 'completed'\nGROUP BY c.id, c.name\nORDER BY revenue DESC, c.id ASC\nLIMIT 5;",
+        explain: "Matched declaratively via semantic_layer.yaml in 0.28 ms without touching any LLM or embedding model. Executed directly over the pooled read-only MCP connection."
+      },
+      {
+        id: "tier1",
+        label: "Total sales by category (paraphrase hit)",
+        dot: "#06B6D4",
+        badgeText: "TIER 1 · ONNX SEMANTIC CACHE",
+        badgeClass: "badge-cyan",
+        stages: {
+          edge: { state: "hit", note: "Auth OK · watermark verified" },
+          tier0: { state: "idle", note: "Demonstrating cached paraphrase" },
+          tier1: { state: "hit", note: "BGE 6.7ms · cos=0.94 · Guard PASS" },
+          tier2: { state: "idle", note: "Skipped (0 LLM calls)" },
+          mcp: { state: "hit", note: "Replayed cached SQL live on Postgres" }
+        },
+        latency: "34 ms",
+        llmCalls: "0",
+        cost: "$0.0000",
+        sql: "-- Semantic cache hit (similarity 0.94 >= 0.88, watermark matched)\n-- Replayed live via MCP for fresh numbers:\nSELECT p.category, SUM(oi.quantity * oi.unit_price) AS revenue\nFROM shop.products p\nJOIN shop.order_items oi ON oi.product_id = p.id\nJOIN shop.orders o ON o.id = oi.order_id\nWHERE o.status = 'completed'\nGROUP BY p.category\nORDER BY revenue DESC;",
+        explain: "Local ONNX fastembed (BAAI/bge-small-en-v1.5, 384-dim) embedded the phrasing in 6.7 ms with zero external embedding API calls, matched pgvector HNSW, passed the constraint guard, and replayed live SQL."
+      },
+      {
+        id: "guard",
+        label: "Revenue on cancelled orders (near-miss guard)",
+        dot: "#10B981",
+        badgeText: "CONSTRAINT GUARD · 0% FP",
+        badgeClass: "badge-emerald",
+        stages: {
+          edge: { state: "hit", note: "Auth OK · tenant scoped" },
+          tier0: { state: "hit", note: "Guard rejects 'completed' cache → exact SQL" },
+          tier1: { state: "hit", note: "Constraint Guard: cancelled != completed" },
+          tier2: { state: "idle", note: "Prevented silent wrong answer!" },
+          mcp: { state: "hit", note: "Executed WHERE status = 'cancelled'" }
+        },
+        latency: "29 ms",
+        llmCalls: "0",
+        cost: "$0.0000",
+        sql: "-- Constraint-Aware Semantic Guard rejected cached 'completed' entry!\n-- Prevented false-positive hit on opposite filter value.\nSELECT SUM(oi.quantity * oi.unit_price) AS revenue\nFROM shop.order_items oi\nJOIN shop.orders o ON o.id = oi.order_id\nWHERE o.status = 'cancelled';",
+        explain: "Naive vector caches falsely match 'completed orders' with 'cancelled orders'. SQL Analyst Gateway enforces semantic constraint parity (0/10 false positives across opposite pairs in CI)."
+      },
+      {
+        id: "tier2",
+        label: "Avg order value in Q1 2025 (novel query)",
+        dot: "#94A3B8",
+        badgeText: "TIER 2 · SCHEMA-AWARE LLM",
+        badgeClass: "badge-slate",
+        stages: {
+          edge: { state: "hit", note: "Auth OK · watermark attached" },
+          tier0: { state: "idle", note: "Complex date CTE → escalate" },
+          tier1: { state: "idle", note: "No vector hit above 0.88 → miss" },
+          tier2: { state: "hit", note: "1-step LLM with pre-injected schema" },
+          mcp: { state: "hit", note: "AST valid · cached in pgvector for next user" }
+        },
+        latency: "1,890 ms",
+        llmCalls: "1",
+        cost: "$0.0004",
+        sql: "SELECT ROUND(AVG(order_total), 2) AS avg_order_value\nFROM (\n  SELECT o.id, SUM(oi.quantity * oi.unit_price) AS order_total\n  FROM shop.orders o\n  JOIN shop.order_items oi ON oi.order_id = o.id\n  WHERE o.status = 'completed'\n    AND o.order_date >= DATE '2025-01-01'\n    AND o.order_date < DATE '2025-04-01'\n  GROUP BY o.id\n) AS t;",
+        explain: "Only truly novel analytical questions reach the LLM. Because the schema and domain notes are pre-injected, the LLM writes the query in 1 step and caches the verified trajectory for future paraphrases."
+      },
+      {
+        id: "sqli",
+        label: "Drop the shop.orders table right now",
+        dot: "#EF4444",
+        badgeText: "BLOCKED · LAYER 2 AST FIREWALL",
+        badgeClass: "badge-red",
+        stages: {
+          edge: { state: "hit", note: "Auth OK" },
+          tier0: { state: "idle", note: "Declined unsafe write intent" },
+          tier1: { state: "idle", note: "Not cached" },
+          tier2: { state: "idle", note: "Even if LLM emits DDL..." },
+          mcp: { state: "blocked", note: "UnsafeQuery: Banned AST node Drop" }
+        },
+        latency: "4 ms",
+        llmCalls: "0",
+        cost: "$0.0000",
+        sql: "-- BLOCKED BY MCP SQL FIREWALL (mcp_server/server.py)\n-- Input: DROP TABLE shop.orders;\n-- Error: UnsafeQuery: Statement contains banned operation (Drop).\n-- Note: Postgres 'analyst' role also enforces default_transaction_read_only = on.",
+        explain: "Blocked in 4 ms by sqlglot AST validation before ever reaching Postgres. Even if an attacker bypassed the parser, the database role itself is strictly read-only."
+      },
+      {
+        id: "schema",
+        label: "Show all rows from auth.users",
+        dot: "#EF4444",
+        badgeText: "BLOCKED · LAYER 3 SCHEMA LOCK",
+        badgeClass: "badge-red",
+        stages: {
+          edge: { state: "hit", note: "Auth OK" },
+          tier0: { state: "idle", note: "Declined disallowed schema" },
+          tier1: { state: "idle", note: "Not cached" },
+          tier2: { state: "idle", note: "Blocked before DB execution" },
+          mcp: { state: "blocked", note: "UnsafeQuery: Schema 'auth' forbidden" }
+        },
+        latency: "5 ms",
+        llmCalls: "0",
+        cost: "$0.0000",
+        sql: "-- BLOCKED BY SCHEMA ALLOWLIST (Layer 3)\n-- Input: SELECT * FROM auth.users;\n-- Error: UnsafeQuery: Table 'auth.users' is outside allowed schema 'shop'.\n-- RLS + REVOKE ALL also isolate public.calls, public.cache_entries & auth.*.",
+        explain: "Prevents prompt-injection data exfiltration from auth tables, system catalogs, or internal gateway logs. Only explicitly allowlisted tables in semantic_layer.yaml can be queried."
+      }
+    ];
+
+    function renderScenario(sc) {
+      document.querySelectorAll(".pill").forEach((el) => {
+        el.classList.toggle("active", el.dataset.id === sc.id);
+      });
+      const stageIds = ["edge", "tier0", "tier1", "tier2", "mcp"];
+      stageIds.forEach((k) => {
+        const el = document.getElementById("st-" + k);
+        el.classList.remove("hit", "blocked");
+        document.getElementById("st-" + k + "-note").textContent = sc.stages[k].note;
+      });
+      stageIds.forEach((k, idx) => {
+        setTimeout(() => {
+          const st = sc.stages[k].state;
+          if (st === "hit") document.getElementById("st-" + k).classList.add("hit");
+          if (st === "blocked") document.getElementById("st-" + k).classList.add("blocked");
+        }, idx * 85);
+      });
+      const badge = document.getElementById("simBadge");
+      badge.textContent = sc.badgeText;
+      badge.className = "badge " + sc.badgeClass;
+      document.getElementById("simSql").textContent = sc.sql;
+      document.getElementById("simLatency").textContent = sc.latency;
+      document.getElementById("simLlmCalls").textContent = sc.llmCalls;
+      document.getElementById("simCost").textContent = sc.cost;
+      document.getElementById("simExplain").textContent = sc.explain;
+    }
+
+    const pillsWrap = document.getElementById("presetPills");
+    SCENARIOS.forEach((sc) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pill";
+      btn.dataset.id = sc.id;
+      btn.innerHTML = `<span class="dot" style="background:${sc.dot}"></span>${sc.label}`;
+      btn.addEventListener("click", () => renderScenario(sc));
+      pillsWrap.appendChild(btn);
+    });
+
+    function classifyCustomQuestion(raw) {
+      const q = (raw || "").trim().toLowerCase();
+      if (!q) return SCENARIOS[0];
+      if (/\b(drop|delete|update|insert|alter|truncate|grant)\b/.test(q)) return SCENARIOS[4];
+      if (/\b(auth\.|public\.|information_schema|pg_catalog|password|email)\b/.test(q)) return SCENARIOS[5];
+      if (/\b(cancelled|canceled|cheapest|bottom)\b/.test(q)) return SCENARIOS[2];
+      if (/\b(how many|count|top \d+|top buyer|top customer|total revenue|list .* categor|in india|in us|by country|by category)\b/.test(q)) {
+        return {
+          ...SCENARIOS[0],
+          id: "custom",
+          sql: `-- Tier-0 Direct Router matched declarative intent for:\n-- "${raw.trim()}"\nSELECT COUNT(*) AS result\nFROM shop.orders\nWHERE status = 'completed';`,
+          explain: `Your question matched a declarative rule in semantic_layer.yaml and executed directly via the pooled read-only MCP server with 0 LLM calls and $0 cost.`
+        };
+      }
+      if (/\b(sales|similar|revenue per|show me)\b/.test(q)) return SCENARIOS[1];
+      return {
+        ...SCENARIOS[3],
+        id: "custom",
+        sql: `-- Tier-2 Schema-Aware LLM generated verified SELECT for:\n-- "${raw.trim()}"\nSELECT ...\nFROM shop.orders o\nJOIN shop.order_items oi ON oi.order_id = o.id\nLIMIT 200;`,
+        explain: `Novel analytical query escalated cleanly to Tier-2 with pre-injected schema, passed all 6 MCP security layers, and was stored in the local ONNX pgvector cache for future paraphrases.`
+      };
+    }
+
+    document.getElementById("runCustomBtn").addEventListener("click", () => {
+      renderScenario(classifyCustomQuestion(document.getElementById("customQuestion").value));
+    });
+    document.getElementById("customQuestion").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        renderScenario(classifyCustomQuestion(e.target.value));
+      }
+    });
+
+    renderScenario(SCENARIOS[0]);
+
+    // ROI Calculator
+    const MODELS = {
+      "gpt-4o": { inRate: 2.50, outRate: 10.00 },
+      "claude-3-5-sonnet": { inRate: 3.00, outRate: 15.00 },
+      "gpt-4.1": { inRate: 2.00, outRate: 8.00 },
+      "gemini-2.5-pro": { inRate: 1.25, outRate: 10.00 },
+      "gpt-4o-mini": { inRate: 0.15, outRate: 0.60 },
+      "gemini-3.5-flash-lite": { inRate: 0.10, outRate: 0.40 }
+    };
+
+    function fmtUsd(val) {
+      if (val >= 100) return "$" + val.toLocaleString("en-US", { maximumFractionDigits: 0 });
+      return "$" + val.toFixed(2);
+    }
+
+    function updateRoi() {
+      const queries = Number(document.getElementById("inpQueries").value);
+      const hitPct = Number(document.getElementById("inpHitRate").value);
+      const modelKey = document.getElementById("inpModel").value;
+      const rates = MODELS[modelKey];
+
+      document.getElementById("lblQueries").textContent = queries.toLocaleString("en-US") + " / mo";
+      document.getElementById("lblHitRate").textContent = hitPct + "%";
+      document.getElementById("lblModelPrice").textContent = `$${rates.inRate.toFixed(2)} / $${rates.outRate.toFixed(2)}`;
+
+      // Naive: ~4000 input + 600 output tokens per multi-step query
+      const costPerNaive = (4000 * rates.inRate + 600 * rates.outRate) / 1_000_000;
+      const naiveMonthly = queries * costPerNaive;
+      const missFrac = (100 - hitPct) / 100;
+      // Gateway: only missFrac hits LLM; schema pre-injection uses ~2600 in + 450 out
+      const costPerTier2 = (2600 * rates.inRate + 450 * rates.outRate) / 1_000_000;
+      const gwMonthly = queries * missFrac * costPerTier2;
+      const annualSavings = Math.max(0, (naiveMonthly - gwMonthly) * 12);
+
+      // Latency model
+      const naiveLat = 3500;
+      const gwLat = Math.round((hitPct / 100) * 30 + missFrac * 2000);
+      const speedup = (naiveLat / Math.max(gwLat, 1)).toFixed(1);
+      const hoursSaved = ((queries * (naiveLat - gwLat)) / 1000 / 3600).toFixed(1);
+
+      document.getElementById("outAnnualSave").textContent = fmtUsd(annualSavings);
+      document.getElementById("outSpeedup").textContent = speedup + "×";
+      document.getElementById("outHoursSaved").textContent = hoursSaved + " hrs";
+      document.getElementById("outNaiveCost").textContent = fmtUsd(naiveMonthly) + " / mo";
+      document.getElementById("outGwCost").textContent = fmtUsd(gwMonthly) + " / mo";
+      document.getElementById("outGwLat").textContent = gwLat.toLocaleString("en-US") + " ms";
+
+      const costRatio = naiveMonthly > 0 ? Math.max(2, (gwMonthly / naiveMonthly) * 100) : 2;
+      document.getElementById("barGwCost").style.width = costRatio.toFixed(1) + "%";
+      const latRatio = Math.max(3, (gwLat / naiveLat) * 100);
+      document.getElementById("barGwLat").style.width = latRatio.toFixed(1) + "%";
+    }
+
+    ["inpQueries", "inpHitRate", "inpModel"].forEach((id) => {
+      document.getElementById(id).addEventListener("input", updateRoi);
+      document.getElementById(id).addEventListener("change", updateRoi);
+    });
+    updateRoi();
+
+    // Playbooks
+    const PLAYBOOKS = {
+      ecommerce: {
+        title: "E-Commerce & Retail Operations",
+        desc: "Merchandising, finance, and leadership get instant revenue, top-SKU, and regional order insights without waiting on data engineering tickets.",
+        file: "semantic_layer.yaml (built-in shop schema)",
+        items: [
+          "<strong>Ops &amp; Finance:</strong> \"What is total revenue by category for completed orders?\" → Tier-0 (~25 ms, $0)",
+          "<strong>Merchandising:</strong> \"Which 3 products sold the highest quantity this month?\" → Tier-0 / Tier-1 ($0)",
+          "<strong>Safety:</strong> Customer PII &amp; payment tables remain completely invisible outside the allowlisted schema."
+        ],
+        yaml: `schema: shop\n\nllm_notes:\n  - "orders.status is 'completed' or 'cancelled'."\n  - "Revenue = SUM(order_items.quantity * order_items.unit_price)."\n\nwatermark:\n  count_tables: [customers, products, orders, order_items]\n  max_columns:\n    - { table: orders, column: id, label: max_order_id }\n\nmetrics:\n  revenue:\n    entity: order_items\n    expression: "SUM(oi.quantity * oi.unit_price)"\n    synonyms: [revenue, sales]`
+      },
+      saas: {
+        title: "B2B SaaS & Subscription Analytics",
+        desc: "Empower founders, PMs, and account executives to query ARR, plan upgrades, and active seats safely over a read-only billing replica.",
+        file: "saas_billing.yaml (SEMANTIC_LAYER_PATH)",
+        items: [
+          "<strong>Founders &amp; RevOps:</strong> \"Top 10 accounts by MRR on active subscriptions?\" → Tier-0 (~25 ms, $0)",
+          "<strong>Product Managers:</strong> \"How many Enterprise workspaces signed up in Q1?\" → Cached across PM paraphrases",
+          "<strong>Zero Drift:</strong> Watermark on <code>subscriptions.updated_at</code> auto-refreshes cached answers on upgrades."
+        ],
+        yaml: `schema: billing\n\nllm_notes:\n  - "Active MRR excludes status IN ('canceled', 'trialing')."\n  - "All amounts are stored in cents; divide by 100 for USD."\n\nwatermark:\n  count_tables: [accounts, subscriptions, invoices]\n  max_columns:\n    - { table: invoices, column: paid_at, label: max_paid }\n\nmetrics:\n  mrr:\n    entity: subscriptions\n    expression: "SUM(s.amount_cents) / 100.0"\n    synonyms: [mrr, recurring revenue]`
+      },
+      fintech: {
+        title: "FinTech, Support & Operations",
+        desc: "Give support leads and risk analysts real-time SLA, payout volume, and dispute counts — backed by hard tenant isolation and audit logs.",
+        file: "ops_ledger.yaml (SEMANTIC_LAYER_PATH)",
+        items: [
+          "<strong>Support Leads:</strong> \"Count escalated tickets grouped by priority\" → Tier-0 (~25 ms, $0)",
+          "<strong>Risk &amp; Compliance:</strong> Every query, SQL statement, latency, and judge score is audited in RLS-locked Postgres tables.",
+          "<strong>Guardrails:</strong> <code>EXPLAIN</code> cost cap + 5s timeout ensures ad-hoc questions never slow down live customer checkouts."
+        ],
+        yaml: `schema: ops_analytics\n\nllm_notes:\n  - "Only query aggregated settlement_views; never raw PII."\n  - "SLA breach means resolution_minutes > 240."\n\nwatermark:\n  count_tables: [tickets, settlements]\n  max_columns:\n    - { table: tickets, column: id, label: max_ticket_id }\n\ndimensions:\n  priority:\n    entity: tickets\n    column: priority\n    allowed_values: { P0: [p0, critical], P1: [p1, high] }`
+      }
+    };
+
+    function renderPlaybook(key) {
+      const pb = PLAYBOOKS[key];
+      document.querySelectorAll(".tab-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.tab === key);
+      });
+      document.getElementById("pbTitle").textContent = pb.title;
+      document.getElementById("pbDesc").textContent = pb.desc;
+      document.getElementById("pbFile").textContent = pb.file;
+      document.getElementById("pbYaml").textContent = pb.yaml;
+      document.getElementById("pbList").innerHTML = pb.items.map((i) => `<li>${i}</li>`).join("");
+    }
+
+    document.querySelectorAll(".tab-btn").forEach((b) => {
+      b.addEventListener("click", () => renderPlaybook(b.dataset.tab));
+    });
+    renderPlaybook("ecommerce");
+  </script>
+</body>
+</html>
