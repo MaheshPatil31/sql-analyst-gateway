@@ -190,7 +190,7 @@ def _inject_custom_css() -> None:
             background: transparent !important;
             border-bottom: none !important;
         }
-        #MainMenu, footer, [data-testid="stDecoration"] {
+        #MainMenu, footer, [data-testid="stDecoration"], [data-testid="stAppDeployButton"] {
             visibility: hidden;
             height: 0;
         }
@@ -430,12 +430,16 @@ def _inject_custom_css() -> None:
         /* Bento KPI Cards */
         .kpi-card {
             position: relative;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            height: 152px;
             background: linear-gradient(180deg, rgba(17, 24, 39, 0.84) 0%, rgba(11, 17, 32, 0.78) 100%);
             backdrop-filter: blur(16px);
             -webkit-backdrop-filter: blur(16px);
             border: 1px solid rgba(148, 163, 184, 0.14);
             border-radius: 14px;
-            padding: 18px 20px 16px 20px;
+            padding: 16px 18px 15px 18px;
             overflow: hidden;
             box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
             transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
@@ -467,7 +471,9 @@ def _inject_custom_css() -> None:
             display: flex;
             align-items: center;
             justify-content: space-between;
-            margin-bottom: 10px;
+            gap: 8px;
+            min-height: 34px;
+            margin-bottom: 6px;
         }
         .kpi-label {
             font-size: 0.72rem;
@@ -520,63 +526,83 @@ def _inject_custom_css() -> None:
         .kpi-value {
             font-family: var(--font-mono);
             font-variant-numeric: tabular-nums;
-            font-size: 1.85rem;
+            font-size: clamp(1.32rem, 1.6vw, 1.72rem);
             font-weight: 700;
             letter-spacing: -0.03em;
             color: #F8FAFC;
             line-height: 1.15;
+            white-space: nowrap;
             margin-bottom: 8px;
         }
         .kpi-sub {
-            font-size: 0.77rem;
+            font-size: 0.75rem;
+            line-height: 1.35;
+            min-height: 32px;
             color: var(--text-secondary);
             font-family: var(--font-mono);
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
         }
 
         /* Segmented Pill Navigation Tabs */
+        [data-testid="stTabs"],
         .stTabs {
             margin-top: 10px;
         }
+        [data-testid="stTabs"] [role="tablist"],
         .stTabs [data-baseweb="tab-list"] {
-            gap: 6px;
-            background: rgba(15, 23, 42, 0.72);
-            border: 1px solid var(--border-hairline);
-            border-radius: 12px;
-            padding: 5px;
-            margin-bottom: 18px;
+            gap: 18px !important;
+            background: rgba(15, 23, 42, 0.78) !important;
+            border: 1px solid rgba(148, 163, 184, 0.15) !important;
+            border-radius: 13px !important;
+            padding: 4px 16px !important;
+            margin-bottom: 18px !important;
             backdrop-filter: blur(12px);
+            width: fit-content !important;
         }
-        .stTabs [data-baseweb="tab"] {
-            height: 40px;
-            padding: 0 18px;
-            border-radius: 9px;
-            font-size: 0.85rem;
-            font-weight: 600;
-            color: var(--text-secondary);
-            background: transparent;
-            border: 1px solid transparent;
+        [data-testid="stTabs"] button[role="tab"],
+        .stTabs button[data-baseweb="tab"] {
+            height: 38px !important;
+            padding: 0 18px !important;
+            border-radius: 9px !important;
+            font-size: 0.84rem !important;
+            font-weight: 600 !important;
+            color: var(--text-secondary) !important;
+            background: transparent !important;
+            border: 1px solid transparent !important;
+            box-shadow: none !important;
             transition: all 0.18s ease;
         }
-        .stTabs [data-baseweb="tab"]:hover {
-            color: #F8FAFC;
-            background: rgba(30, 41, 59, 0.55);
+        [data-testid="stTabs"] button[role="tab"] p,
+        .stTabs button[data-baseweb="tab"] p {
+            margin: 0 !important;
+            font-size: 0.84rem !important;
+            font-weight: 600 !important;
         }
-        .stTabs [aria-selected="true"] {
+        [data-testid="stTabs"] button[role="tab"]:hover,
+        .stTabs button[data-baseweb="tab"]:hover {
+            color: #F8FAFC !important;
+            background: rgba(30, 41, 59, 0.65) !important;
+        }
+        [data-testid="stTabs"] button[role="tab"][aria-selected="true"],
+        .stTabs button[data-baseweb="tab"][aria-selected="true"] {
             color: #FFFFFF !important;
             background: linear-gradient(
                 135deg,
-                rgba(139, 92, 246, 0.28),
-                rgba(6, 182, 212, 0.20)
+                rgba(139, 92, 246, 0.36),
+                rgba(6, 182, 212, 0.24)
             ) !important;
-            border: 1px solid rgba(139, 92, 246, 0.45) !important;
-            box-shadow: 0 4px 14px rgba(139, 92, 246, 0.18);
+            border: 1px solid rgba(139, 92, 246, 0.52) !important;
+            border-bottom: 1px solid rgba(139, 92, 246, 0.52) !important;
+            box-shadow: 0 4px 14px rgba(139, 92, 246, 0.22) !important;
         }
+        [data-testid="stTabs"] [data-baseweb="tab-highlight"],
+        [data-testid="stTabs"] [data-baseweb="tab-border"],
         .stTabs [data-baseweb="tab-highlight"],
         .stTabs [data-baseweb="tab-border"] {
             display: none !important;
+            visibility: hidden !important;
+            height: 0 !important;
+            opacity: 0 !important;
+            background: transparent !important;
         }
 
         /* Bordered Containers -> Glassmorphic Panels */
@@ -870,12 +896,13 @@ def _style_plotly_fig(
     bar_radius: int = 6,
 ) -> go.Figure:
     """Apply unified dark observability theme to any Plotly figure."""
+    top_margin = 80 if (title and show_legend) else (56 if title else 24)
     layout_kwargs: dict = {
         "paper_bgcolor": "rgba(0,0,0,0)",
         "plot_bgcolor": "rgba(0,0,0,0)",
         "font": {"family": "Inter, -apple-system, sans-serif", "color": "#94A3B8", "size": 12},
         "height": height,
-        "margin": {"l": 16, "r": 16, "t": 54 if title else 24, "b": 24},
+        "margin": {"l": 16, "r": 16, "t": top_margin, "b": 24},
         "showlegend": show_legend,
         "hoverlabel": {
             "bgcolor": "#0F172A",
@@ -907,16 +934,16 @@ def _style_plotly_fig(
             "text": title,
             "x": 0.0,
             "xanchor": "left",
-            "y": 0.96,
+            "y": 0.97,
             "font": {"size": 15, "color": "#F8FAFC", "family": "Inter, sans-serif"},
         }
     if show_legend:
         layout_kwargs["legend"] = {
             "orientation": "h",
             "yanchor": "bottom",
-            "y": 1.02,
-            "xanchor": "right",
-            "x": 1.0,
+            "y": 1.03,
+            "xanchor": "left",
+            "x": 0.0,
             "bgcolor": "rgba(0,0,0,0)",
             "font": {"color": "#CBD5E1", "size": 11},
             "title_text": "",
@@ -1193,7 +1220,7 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
 
     with st.container(border=True):
         st.markdown('<div class="panel-eyebrow">Query Composer</div>', unsafe_allow_html=True)
-        col_q, col_t, col_b, col_r = st.columns([4.4, 1.2, 1.1, 1.1], vertical_alignment="bottom")
+        col_q, col_t, col_r = st.columns([5.0, 1.4, 1.2], vertical_alignment="bottom")
         with col_q:
             question = st.text_input(
                 "Question",
@@ -1202,8 +1229,6 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
             )
         with col_t:
             tenant_id = st.selectbox("Tenant", ["default", "sales", "finance"], index=0)
-        with col_b:
-            bypass = st.toggle("Bypass cache", value=False)
         with col_r:
             if st.button("New chat", use_container_width=True):
                 old_sid = st.session_state["chat_session_id"]
@@ -1220,9 +1245,11 @@ def _render_ask_tab(feedback_df: pd.DataFrame) -> None:
                 st.session_state.pop("last_ask", None)
                 st.rerun()
 
-        act_col, meta_col = st.columns([1.2, 5.8], vertical_alignment="center")
+        act_col, bypass_col, meta_col = st.columns([1.2, 2.0, 4.4], vertical_alignment="center")
         with act_col:
             ask_clicked = st.button("Ask", type="primary", use_container_width=True)
+        with bypass_col:
+            bypass = st.toggle("Bypass cache", value=False)
         with meta_col:
             sid_safe = html.escape(str(st.session_state["chat_session_id"]))
             st.markdown(
@@ -1476,7 +1503,11 @@ def _render_cost_tab(calls_df: pd.DataFrame) -> None:
             category_orders={"Result": ordered_labels},
             labels={"count": "Number of Calls", "Result": ""},
         )
-        fig_hits.update_traces(textfont={"color": "#F8FAFC", "size": 12}, textposition="outside")
+        fig_hits.update_traces(
+            textfont={"color": "#F8FAFC", "size": 12},
+            textposition="outside",
+            cliponaxis=False,
+        )
         _style_plotly_fig(fig_hits, title="Calls by Cache Result", height=340, show_legend=False)
         with st.container(border=True):
             st.plotly_chart(fig_hits, use_container_width=True, config=_PLOTLY_CONFIG)
@@ -1513,7 +1544,11 @@ def _render_cost_tab(calls_df: pd.DataFrame) -> None:
             category_orders={"Result": ordered_labels},
             labels={"latency_ms": "Latency (ms)", "Result": ""},
         )
-        fig_lat.update_traces(textfont={"color": "#E2E8F0", "size": 11}, textposition="outside")
+        fig_lat.update_traces(
+            textfont={"color": "#E2E8F0", "size": 11},
+            textposition="outside",
+            cliponaxis=False,
+        )
         _style_plotly_fig(
             fig_lat, title="Response Time: Typical vs Slowest 5%", height=340, show_legend=True
         )
@@ -1650,7 +1685,11 @@ def _render_accuracy_tab(eval_df: pd.DataFrame) -> None:
         range_y=[0, 112],
         labels={"run_id": "Run ID", "accuracy_pct": "Accuracy (%)", "cache_mode": "Cache"},
     )
-    fig_eval.update_traces(textfont={"color": "#F8FAFC", "size": 11}, textposition="outside")
+    fig_eval.update_traces(
+        textfont={"color": "#F8FAFC", "size": 11},
+        textposition="outside",
+        cliponaxis=False,
+    )
     _style_plotly_fig(
         fig_eval,
         title="SQL Accuracy (%) by Eval Run and Cache Mode",
