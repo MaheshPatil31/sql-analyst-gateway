@@ -7,6 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     FASTEMBED_CACHE_PATH=/app/.fastembed_cache \
     HF_HUB_DISABLE_SYMLINKS_WARNING=1 \
     EMBED_THREADS=1 \
+    WARMUP_EMBEDDER_ON_STARTUP=false \
     SERVICE_MODE=gateway \
     PORT=8000
 
@@ -28,6 +29,8 @@ RUN pip install --upgrade pip \
     && chmod +x /app/docker-entrypoint.sh \
     && useradd --create-home --shell /bin/bash appuser \
     && chown -R appuser:appuser /app
+
+ENV HF_HUB_OFFLINE=1
 
 USER appuser
 

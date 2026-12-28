@@ -84,7 +84,7 @@ def refresh_materialized_views_sync(
     results: list[RefreshResult] = []
     # REFRESH MATERIALIZED VIEW CONCURRENTLY cannot run inside an open transaction block
     # alongside other DDL/DML if autocommit=False; use autocommit=True safely.
-    with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cur:
+    with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as conn, conn.cursor() as cur:
         cur.execute(f"SET statement_timeout = {int(statement_timeout_ms)}")
         for view in safe_views:
             t0 = time.perf_counter()

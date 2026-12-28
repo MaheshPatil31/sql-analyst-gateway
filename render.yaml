@@ -19,6 +19,12 @@ services:
         value: "384"
       - key: EMBED_THREADS
         value: "1"
+      - key: WARMUP_EMBEDDER_ON_STARTUP
+        value: "false"
+      - key: HEALTHZ_DB_TIMEOUT_SECONDS
+        value: "2.5"
+      - key: HEALTHZ_DB_CACHE_SECONDS
+        value: "15"
       - key: SEMANTIC_THRESHOLD
         value: "0.88"
       - key: QUESTION_SEMANTIC_THRESHOLD

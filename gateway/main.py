@@ -65,6 +65,9 @@ class GatewaySettings(BaseSettings):
     mount_mcp: bool = True
     cache_prune_interval_seconds: float = 300.0
     rollup_refresh_interval_seconds: float = 0.0
+    warmup_embedder_on_startup: bool = True
+    healthz_db_timeout_seconds: float = 2.5
+    healthz_db_cache_seconds: float = 15.0
     alert_webhook_url: str = ""
 
     @property
@@ -125,6 +128,7 @@ def create_app(
     mcp_http_app = mcp_srv.streamable_http_app() if mcp_srv is not None else None
     internal_client: httpx.AsyncClient | None = None
     external_mcp_client: httpx.AsyncClient | None = None
+    healthz_cache: tuple[float, dict[str, Any]] | None = None
 
     @asynccontextmanager
     async def lifespan(fastapi_app: FastAPI):
@@ -151,7 +155,7 @@ def create_app(
                     raise
                 except Exception as e:  # noqa: BLE001 - best-effort warmup
                     print(f"[gateway] mcp warmup skipped: {e}", file=sys.stderr)
-            if cfg.embed_mode.strip().lower() == "local":
+            if cfg.warmup_embedder_on_startup and cfg.embed_mode.strip().lower() == "local":
                 try:
                     await asyncio.to_thread(warm_local_embedder, cfg.embed_model)
                 except asyncio.CancelledError:
@@ -185,7 +189,7 @@ def create_app(
                     print(f"[gateway] rollup refresh failed: {e}", file=sys.stderr)
 
         warmup_needed = (mcp_srv is not None and isinstance(backing_store, PostgresStore)) or (
-            cfg.embed_mode.strip().lower() == "local"
+            cfg.warmup_embedder_on_startup and cfg.embed_mode.strip().lower() == "local"
         )
         warmup_task = asyncio.create_task(_startup_warmup()) if warmup_needed else None
         prune_task = (
@@ -263,17 +267,46 @@ def create_app(
             )
         return None
 
+    @app.get("/livez")
+    async def livez():
+        return {"status": "ok"}
+
     @app.get("/healthz")
-    async def healthz():
+    async def healthz(request: Request):
+        nonlocal healthz_cache
+        fresh = request.query_params.get("fresh", "").strip().lower() in ("1", "true", "yes")
+        now = time.monotonic()
+        if (
+            not fresh
+            and isinstance(backing_store, PostgresStore)
+            and cfg.healthz_db_cache_seconds > 0
+            and healthz_cache is not None
+            and (now - healthz_cache[0]) < cfg.healthz_db_cache_seconds
+        ):
+            return dict(healthz_cache[1])
+
+        timeout_s = max(0.2, float(cfg.healthz_db_timeout_seconds))
+        lag: float | None = None
         try:
-            await backing_store.ping()
+            if isinstance(backing_store, PostgresStore):
+                lag = await backing_store.health_check(timeout=timeout_s)
+            else:
+                await asyncio.wait_for(backing_store.ping(), timeout=timeout_s)
+        except TimeoutError:
+            healthz_cache = None
+            return JSONResponse(
+                status_code=503,
+                content={"status": "error", "db": f"health check timed out after {timeout_s:.1f}s"},
+            )
         except Exception as e:  # noqa: BLE001 - surface any DB error as 503 health check
+            healthz_cache = None
             return JSONResponse(status_code=503, content={"status": "error", "db": str(e)})
+
         body: dict[str, Any] = {"status": "ok", "db": "ok"}
-        if isinstance(backing_store, PostgresStore):
-            lag = await backing_store.replica_lag_seconds()
-            if lag is not None:
-                body["replica_lag_seconds"] = round(lag, 3)
+        if lag is not None:
+            body["replica_lag_seconds"] = round(lag, 3)
+        if isinstance(backing_store, PostgresStore) and cfg.healthz_db_cache_seconds > 0:
+            healthz_cache = (time.monotonic(), dict(body))
         return body
 
     @app.get("/stats")

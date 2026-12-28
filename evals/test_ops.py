@@ -292,6 +292,9 @@ def test_deployment_and_ci_configs_are_valid():
     assert render_cfg["services"][0]["healthCheckPath"] == "/healthz"
     render_env = {e["key"]: e.get("value") for e in render_cfg["services"][0]["envVars"]}
     assert render_env["EMBED_THREADS"] == "1"
+    assert render_env["WARMUP_EMBEDDER_ON_STARTUP"] == "false"
+    assert render_env["HEALTHZ_DB_TIMEOUT_SECONDS"] == "2.5"
+    assert render_env["HEALTHZ_DB_CACHE_SECONDS"] == "15"
 
     railway_cfg = tomllib.loads((root / "railway.toml").read_text(encoding="utf-8"))
     assert railway_cfg["deploy"]["healthcheckPath"] == "/healthz"
@@ -402,3 +405,119 @@ def test_dashboard_cold_start_retry_and_html_error_formatting():
     assert resp.status_code == 200
     assert len(calls) == 3
     assert retries == [(2, 4, "HTTP 502"), (3, 4, "HTTP 502")]
+
+
+def test_healthz_timeout_returns_503_fast_and_livez_stays_200():
+    import time
+
+    class _SlowPingStore(MemoryStore):
+        async def ping(self) -> bool:
+            await asyncio.sleep(2.0)
+            return True
+
+    settings = GatewaySettings(
+        upstream_base_url="https://mock.upstream/v1",
+        upstream_api_key="k",
+        gateway_api_key="",
+        rate_limit_rpm=0,
+        embed_mode="hash",
+        embed_dim=256,
+        cache_prune_interval_seconds=0,
+        healthz_db_timeout_seconds=0.25,
+        mount_mcp=False,
+    )
+    app = create_app(settings=settings, store=_SlowPingStore())
+    with TestClient(app) as client:
+        assert client.get("/livez").status_code == 200
+        t0 = time.perf_counter()
+        resp = client.get("/healthz")
+        elapsed = time.perf_counter() - t0
+        assert resp.status_code == 503
+        assert "timed out" in resp.json()["db"]
+        assert elapsed < 1.2
+
+
+def test_healthz_postgres_caches_ok_and_supports_fresh_bypass():
+    from gateway.cache import PostgresStore
+
+    calls: list[float] = []
+
+    class _MockPostgresStore(PostgresStore):
+        async def open(self) -> None:
+            return None
+
+        async def close(self) -> None:
+            return None
+
+        async def health_check(self, *, timeout: float = 2.5) -> float | None:
+            calls.append(timeout)
+            return 0.125
+
+    settings = GatewaySettings(
+        upstream_base_url="https://mock.upstream/v1",
+        upstream_api_key="k",
+        gateway_api_key="",
+        rate_limit_rpm=0,
+        embed_mode="hash",
+        embed_dim=256,
+        cache_prune_interval_seconds=0,
+        healthz_db_timeout_seconds=2.5,
+        healthz_db_cache_seconds=30.0,
+        mount_mcp=False,
+    )
+    app = create_app(settings=settings, store=_MockPostgresStore("postgresql://fake/db"))
+    with TestClient(app) as client:
+        r1 = client.get("/healthz")
+        r2 = client.get("/healthz")
+        r3 = client.get("/healthz?fresh=1")
+        assert r1.status_code == 200
+        assert r1.json() == {"status": "ok", "db": "ok", "replica_lag_seconds": 0.125}
+        assert r2.json() == r1.json()
+        assert r3.json() == r1.json()
+        assert len(calls) == 2
+
+
+def test_warmup_embedder_disabled_skips_startup_load(monkeypatch):
+    import gateway.main as gw_main
+
+    called = False
+
+    def _fail_if_called(_model: str) -> None:
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr(gw_main, "warm_local_embedder", _fail_if_called)
+    settings = GatewaySettings(
+        upstream_base_url="https://mock.upstream/v1",
+        upstream_api_key="k",
+        gateway_api_key="",
+        rate_limit_rpm=0,
+        embed_mode="local",
+        embed_dim=384,
+        warmup_embedder_on_startup=False,
+        cache_prune_interval_seconds=0,
+        mount_mcp=False,
+    )
+    app = create_app(settings=settings, store=MemoryStore())
+    with TestClient(app) as client:
+        assert client.get("/healthz").status_code == 200
+    assert called is False
+
+
+def test_mounted_mcp_handlers_are_async_and_non_blocking():
+    import inspect
+
+    from mcp_server.server import create_mcp_server
+
+    srv = create_mcp_server()
+    tools = srv._tool_manager.list_tools()
+    assert {t.name for t in tools} == {"list_tables", "describe_table", "run_query"}
+    for tool in tools:
+        assert tool.is_async is True, f"MCP tool {tool.name} must be async to avoid blocking loop"
+
+    resources = srv._resource_manager.list_resources()
+    assert {str(r.uri) for r in resources} == {"schema://main", "schema://watermark"}
+    for res in resources:
+        assert inspect.iscoroutinefunction(res.fn), (
+            f"MCP resource {res.uri} must be async to avoid blocking loop"
+        )

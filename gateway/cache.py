@@ -13,6 +13,7 @@ from collections import deque
 from typing import Any
 
 import httpx
+import psycopg
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
@@ -406,6 +407,7 @@ def _get_local_embedder(model_name: str) -> Any:
                 model_name=resolved,
                 cache_dir=cache_dir,
                 threads=_resolve_embed_threads(),
+                extra_session_options={"enable_cpu_mem_arena": False},
             )
             _LOCAL_EMBEDDERS[resolved] = embedder
     return embedder
@@ -477,7 +479,22 @@ class PostgresStore:
 
     async def open(self) -> None:
         if self._pool is None:
-            self._pool = AsyncConnectionPool(self._dsn, min_size=1, max_size=5, open=False)
+            self._pool = AsyncConnectionPool(
+                self._dsn,
+                min_size=1,
+                max_size=5,
+                timeout=10.0,
+                max_lifetime=1800.0,
+                max_idle=120.0,
+                kwargs={
+                    "connect_timeout": 5,
+                    "keepalives": 1,
+                    "keepalives_idle": 30,
+                    "keepalives_interval": 10,
+                    "keepalives_count": 3,
+                },
+                open=False,
+            )
             await self._pool.open()
 
     async def close(self) -> None:
@@ -492,10 +509,39 @@ class PostgresStore:
 
     async def ping(self) -> bool:
         pool = self._require_pool()
-        async with pool.connection() as conn, conn.cursor() as cur:
-            await cur.execute("SELECT 1")
-            await cur.fetchone()
+        for attempt in range(2):
+            try:
+                async with pool.connection() as conn, conn.cursor() as cur:
+                    await cur.execute("SELECT 1")
+                    await cur.fetchone()
+                return True
+            except psycopg.OperationalError:
+                if attempt == 1:
+                    raise
         return True
+
+    async def health_check(self, *, timeout: float = 2.5) -> float | None:
+        """Single-round-trip bounded DB liveness + optional replica lag check."""
+        pool = self._require_pool()
+
+        async def _probe() -> float | None:
+            for attempt in range(2):
+                try:
+                    async with pool.connection(timeout=timeout) as conn, conn.cursor() as cur:
+                        await cur.execute(
+                            """SELECT 1,
+                                      CASE WHEN pg_is_in_recovery()
+                                           THEN EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()))
+                                           ELSE NULL END"""
+                        )
+                        row = await cur.fetchone()
+                    return float(row[1]) if row and len(row) > 1 and row[1] is not None else None
+                except psycopg.OperationalError:
+                    if attempt == 1:
+                        raise
+            return None
+
+        return await asyncio.wait_for(_probe(), timeout=timeout)
 
     async def replica_lag_seconds(self) -> float | None:
         """Return replication lag in seconds when connected to a read replica, else None."""

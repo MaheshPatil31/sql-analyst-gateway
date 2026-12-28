@@ -1,6 +1,7 @@
 """Read-only SQL MCP server supporting Streamable HTTP (persistent pool) and stdio."""
 
 import argparse
+import asyncio
 import atexit
 import hashlib
 import json
@@ -555,8 +556,16 @@ def _get_pool() -> ConnectionPool:
                 min_size=max(1, POOL_MIN_SIZE),
                 max_size=max(POOL_MIN_SIZE, POOL_MAX_SIZE),
                 configure=_configure_connection,
+                timeout=10.0,
                 max_lifetime=1800,
-                max_idle=300,
+                max_idle=120,
+                kwargs={
+                    "connect_timeout": 5,
+                    "keepalives": 1,
+                    "keepalives_idle": 30,
+                    "keepalives_interval": 10,
+                    "keepalives_count": 3,
+                },
                 open=False,
             )
             pool.open(wait=True, timeout=15.0)
@@ -884,11 +893,30 @@ def create_mcp_server(
         json_response=json_response,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
-    server.tool()(list_tables)
-    server.tool()(describe_table)
-    server.tool()(run_query)
-    server.resource("schema://main")(schema_resource)
-    server.resource("schema://watermark")(watermark_resource)
+    async def _list_tables_tool() -> str:
+        return await asyncio.to_thread(list_tables)
+
+    async def _describe_table_tool(table: str) -> str:
+        return await asyncio.to_thread(describe_table, table)
+
+    async def _run_query_tool(sql: str) -> str:
+        return await asyncio.to_thread(run_query, sql)
+
+    async def _schema_resource_async() -> str:
+        return await asyncio.to_thread(schema_resource)
+
+    async def _watermark_resource_async() -> str:
+        return await asyncio.to_thread(watermark_resource)
+
+    server.tool(name="list_tables", description=list_tables.__doc__)(_list_tables_tool)
+    server.tool(name="describe_table", description=describe_table.__doc__)(_describe_table_tool)
+    server.tool(name="run_query", description=run_query.__doc__)(_run_query_tool)
+    server.resource("schema://main", name="schema_resource", description=schema_resource.__doc__)(
+        _schema_resource_async
+    )
+    server.resource(
+        "schema://watermark", name="watermark_resource", description=watermark_resource.__doc__
+    )(_watermark_resource_async)
     return server
 
 
