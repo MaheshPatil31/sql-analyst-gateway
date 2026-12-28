@@ -51,7 +51,12 @@ The public live deployment at **[https://sql-analyst-gateway.streamlit.app/](htt
 | **Tier-2 LLM & Drift Judge** | **`gemini-3.5-flash-lite`** via Google Gemini's OpenAI-compatible API (`LLM_MODEL` & `JUDGE_MODEL` on Gemini free tier with bounded `429`/`503` retries) |
 | **Tier-1 Semantic Embeddings** | **`BAAI/bge-small-en-v1.5`** (`384`-dim local ONNX via `fastembed`, pre-baked in Docker — `0` external embedding API calls) |
 
-*(Note: Because the public demo runs on Render's free tier + Gemini's free tier, the very first request after idle spin-down may take ~30–50s to wake the Render container; subsequent Tier-0 / Tier-1 requests return in milliseconds.)*
+> [!WARNING]
+> **Render Cold Start Limitations — Better Suited to Run Locally**
+>
+> The public demo's FastAPI gateway runs on **Render's free tier**, which automatically spins down idle containers after ~15 minutes of inactivity. Waking a cold Render instance—re-initializing the container, Postgres connection pools, and local ONNX runtime—can take **~30–60+ seconds** (and the very first request after sleep may time out or feel sluggish before subsequent requests return in milliseconds).
+>
+> Because of these Render cold start limitations, **this project is much better suited to [run locally](#quick-start-local)** (or on an always-on host) to experience its true sub-second Tier-0/Tier-1 latency and run evals reliably.
 
 ---
 
@@ -180,6 +185,9 @@ We evolved SQL Analyst Gateway through **5 measured iteration cycles**—observi
 
 ## Quick Start (Local)
 
+> [!TIP]
+> **Recommended way to run this project:** Running locally avoids Render's free-tier spin-down cold starts and delivers the gateway's true sub-second Tier-0 (~25 ms e2e) and Tier-1 (~7 ms local ONNX embed) performance.
+
 1. **Start PostgreSQL 16 + pgvector** (or point `.env` at Supabase):
    ```bash
    docker compose up -d
@@ -221,7 +229,7 @@ We evolved SQL Analyst Gateway through **5 measured iteration cycles**—observi
 
 ## Production Deployment & Onboarding Any Postgres Database
 
-- **One-click HTTPS deployment** for **Render**, **Railway**, **Google Cloud Run**, and **Streamlit Community Cloud** (with pre-baked ONNX weights in `Dockerfile` for instant cold starts): see **[docs/deploy.md](docs/deploy.md)**.
+- **One-click HTTPS deployment** for **Render**, **Railway**, **Google Cloud Run**, and **Streamlit Community Cloud** (pre-baked ONNX weights in `Dockerfile` reduce startup overhead, though **Render's free tier still incurs ~30–60s cold starts after idle spin-down**—prefer running locally or using an always-on instance for sub-second latency): see **[docs/deploy.md](docs/deploy.md)**.
 - **Auto-scaffold `semantic_layer.yaml` from any Postgres schema in 1 command** (introspects tables, FKs, metrics, dimensions & auto-detects PII columns):
   ```bash
   python -m agent.scaffold --schema billing --sample-values --out billing.yaml
